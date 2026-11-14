@@ -11,7 +11,7 @@
 
 [profile]
 # Given to Clef with every posting.
-candidate = "CS student at Georgia Tech (B.S., graduating May 2028), currently a sophomore. Builds AI systems, backend and full-stack products, and developer tooling; uses Python, TypeScript, PyTorch, pandas, LLM APIs."
+candidate = "CS student at Georgia Tech (B.S., graduating May 2028): second year, junior by credits, so both sophomore programs and junior internships fit. Builds AI systems, backend and full-stack products, and developer tooling; uses Python, TypeScript, PyTorch, pandas, LLM APIs."
 
 [match]
 # Roles that count. Options: swe, ai_ml, data, infra, quant, frontend, mobile, hardware, non_engineering

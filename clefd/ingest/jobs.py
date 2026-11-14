@@ -21,7 +21,7 @@ import re
 import time
 from dataclasses import dataclass, field
 from http.cookiejar import CookieJar, DefaultCookiePolicy
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 import httpx
 
@@ -35,6 +35,14 @@ UA = "Mozilla/5.0 (X11; Linux x86_64) clef-jobwatch/0.1 (personal internship ale
 INTERN_TITLE = re.compile(
     r"(?i)\b(intern(ship)?s?|co-?op|student|apprentice(ship)?|summer (analyst|associate|engineer|scholar|fellow)|"
     r"university|campus|early career)\b")
+# A title naming a graduate degree is never open to an undergrad.
+GRAD_TITLE = re.compile(r"(?i)\b(ph\.?\s?d|doctoral|doctorate|post-?doc\w*|mba|master['’]?s)\b")
+# Industry "Research Scientist Intern" roles are PhD programs. Skipped only when there's no
+# description for Clef to read (Meta's, which come through Simplify with a title alone).
+RESEARCH_SCIENTIST = re.compile(r"(?i)\bresearch scientist\b")
+# Simplify degree tags that mean graduate-only. Others ("Incomplete", "Certificate") mean unknown.
+GRAD_DEGREES = {"Master's", "PhD", "MBA", "JD", "MD", "PharmD", "DO", "DDS", "DVM"}
+UNDERGRAD_TEXT = re.compile(r"(?i)bachelor|undergrad|\bB\.?S\b")
 HOT_DAYS = 120
 ALERT_KEEP_DAYS = 14
 
@@ -206,6 +214,71 @@ async def detail_workday(c, p: Posting):
         p.description = _text(info.get("jobDescription"))
 
 
+# Career sites that refuse scripted requests (400/403), so fetching their pages is wasted.
+NO_PAGE_FETCH = ("metacareers.com", "tesla.com")
+LD_JSON = re.compile(r'(?is)<script[^>]+application/ld\+json[^>]*>(.*?)</script>')
+PAGE_CHROME = re.compile(r"(?is)<(head|nav|header|footer)\b.*?</\1>")
+
+
+def _job_posting(data) -> dict | None:
+    """The schema.org JobPosting inside a JSON-LD block (a dict, a list, or an @graph)."""
+    if isinstance(data, list):
+        return next((j for j in map(_job_posting, data) if j), None)
+    if isinstance(data, dict):
+        if data.get("@type") == "JobPosting":
+            return data
+        return _job_posting(data.get("@graph"))
+    return None
+
+
+async def detail_page(c, p: Posting):
+    """Description from the posting's own page, for custom career sites with no board API.
+    Prefers the JobPosting JSON-LD that sites embed for Google Jobs; else the page's visible text."""
+    u = urlsplit(p.url)
+    if jid := parse_qs(u.query).get("gh_jid", [""])[0]:
+        # Greenhouse embedded in the company's own site (often behind a bot check). Greenhouse's
+        # embed link redirects to one naming the board, and then the API has the full posting.
+        r = await c.get(f"https://boards.greenhouse.io/embed/job_app?token={jid}")
+        if board := parse_qs(urlsplit(str(r.url)).query).get("for", [""])[0]:
+            r = await c.get(f"https://boards-api.greenhouse.io/v1/boards/{board}/jobs/{jid}")
+            if r.is_success:
+                p.description = _text(r.json().get("content"))
+                return
+    if u.netloc.lower().endswith(NO_PAGE_FETCH):
+        return
+    r = await c.get(p.url)
+    if not r.is_success:
+        return
+    for block in LD_JSON.findall(r.text):
+        try:
+            job = _job_posting(json.loads(block))
+        except ValueError:
+            continue
+        if job and job.get("description"):
+            p.description = _text(job["description"])
+            return
+    # Visible text, from the first line that reads like this posting's title: menus above it
+    # ("PhD Opportunities") would otherwise read as requirements.
+    lines = _text(PAGE_CHROME.sub(" ", r.text)).splitlines()
+    words = re.findall(r"[a-z]{4,}", p.title.lower())
+    start = next((i for i, l in enumerate(lines) if words and sum(w in l.lower() for w in words) >= 0.6 * len(words)), 0)
+    p.description = "\n".join(lines[start:])
+
+
+def grad_only(p: Posting) -> str | None:
+    """Why this posting is plainly for grad students, before asking Clef. None if it isn't."""
+    if GRAD_TITLE.search(p.title) and not UNDERGRAD_TEXT.search(p.title):  # not "(Bachelor's & Master's)"
+        return "degree in title"
+    # Simplify's degree tags are usually right but not always (it has tagged a "Bachelor's or
+    # Master's" posting as grad-only), so a description that mentions undergrads goes to Clef.
+    degrees = p.extra.get("degrees")
+    if degrees and set(degrees) <= GRAD_DEGREES and not UNDERGRAD_TEXT.search(p.description):
+        return f"degrees {'/'.join(degrees)}"
+    if not p.description and RESEARCH_SCIENTIST.search(p.title):
+        return "research scientist"
+    return None
+
+
 ADAPTERS = {
     "greenhouse": (fetch_greenhouse, detail_greenhouse),
     "lever": (fetch_lever, None),
@@ -214,7 +287,7 @@ ADAPTERS = {
     "workday": (fetch_workday, detail_workday),
 }
 # Concurrent requests allowed per platform, so no single host gets hammered.
-CONCURRENCY = {"greenhouse": 3, "lever": 2, "ashby": 3, "smartrecruiters": 2, "workday": 3}
+CONCURRENCY = {"greenhouse": 3, "lever": 2, "ashby": 3, "smartrecruiters": 2, "workday": 3, "page": 4}
 
 
 # ---------------------------------------------------------------- board list
@@ -292,13 +365,17 @@ async def candidate(p: Posting, via: str) -> None:
     if db.exists(item_id) or _seen_recently(p.company, p.title):
         return
     ats = p.board.split(":", 1)[0]
-    detail = ADAPTERS.get(ats, (None, None))[1]
-    if detail and not p.description and via != "simplify":  # Simplify ids aren't the board's job ids
+    # Simplify ids aren't the board's job ids, so its postings are read from their own page.
+    detail = detail_page if via == "simplify" else ADAPTERS.get(ats, (None, None))[1]
+    if detail and not p.description:
         try:
-            async with self_sem(ats):
+            async with self_sem("page" if via == "simplify" else ats):
                 await detail(watch.client, p)
         except httpx.HTTPError:
             pass
+    if why := grad_only(p):
+        print(f"[jobs] skip ({why}): {p.company} | {p.title}", flush=True)
+        return
     db.insert_item({"id": item_id, "source": "jobs", "title": p.title, "url": p.url, "origin": p.company,
                     "summary": p.location, "published": p.posted or time.time(),
                     "meta": {"location": p.location, "via": via, "board": p.board,
