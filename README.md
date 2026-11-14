@@ -32,7 +32,7 @@ decisions: about **320 ms per decision** on an RTX 3060 laptop GPU, and 200+ dec
 
 | Panel | Source | What Clef decides |
 |---|---|---|
-| **Jobs** | ~2,350 Greenhouse, Lever, Ashby, SmartRecruiters and Workday boards + SimplifyJobs | Internship or not, role (SWE, AI/ML, data, infra, quant, frontend…), term, US, bachelor's eligible, and how well the work fits me (0–4) |
+| **Jobs** | ~2,350 Greenhouse, Lever, Ashby, SmartRecruiters and Workday boards + SimplifyJobs | Internship or not, role (SWE, AI/ML, data, infra, quant, frontend…), term, US, bachelor's eligible, how well the work fits me (0–4), and for matches, how likely I am to hear back |
 | **News** | Hacker News, RSS, Google News, Finnhub | Topic, relevance, breaking, and whether it's the same story as an earlier headline |
 | **Core** | Every event above | Nothing: it visualizes the decisions as they happen |
 | *(no panel)* | GPU, CPU, RAM, fans, battery | Is something actually wrong? Alerts only on sustained problems, pushed to the phone |
@@ -52,17 +52,27 @@ The point is to apply in the first few minutes, so only sources that show new po
 - **Company job boards, polled directly.** The board list is mined daily from SimplifyJobs' 17k internship listings:
   every board that has ever posted an internship. Boards with an internship in the last 120 days are polled every
   3 minutes, the rest every 15. ETags make unchanged boards a free `304`.
-- **SimplifyJobs `listings.json`** (refreshes every ~30 min) as a catch-all for custom career sites.
+- **SimplifyJobs `listings.json`** (refreshes every ~30 min) as a catch-all for custom career sites. Its listings
+  have no description, so Clef would be judging from the title alone. Each one's own page is read instead: the
+  schema.org `JobPosting` most career sites embed for Google Jobs, the Greenhouse API for Greenhouse boards embedded
+  on a company's site (`?gh_jid=`), or else the page's text from the title down.
+- **Grad-only roles never reach Clef.** Clef judged "open to bachelor's students?" from titles like "Research
+  Scientist Intern" and said yes 95% of the time. Now a title naming a graduate degree, or Simplify tagging a
+  posting Master's/PhD-only (unless the posting itself mentions undergrads), skips it up front.
 - **Only new postings alert.** The first look at a board records what's there silently; after that a posting alerts
   only if it's new since the last check *and* fresh by its own timestamp.
-- **Two lists.** *Latest* is every match, newest first, for applying in the first minutes. *Today's best* sorts the
+- **Three lists.** *Latest* is every match, newest first, for applying in the first minutes. *Today's best* sorts the
   day's matches by Clef's fit score plus a company bonus: a hand-kept list of top companies (big tech, quant, AI
   labs, strong startups) and YC's public directory, where established Bay Area YC startups rank alongside big tech.
-- **Applied = gone.** A checkbox on each match marks it applied and removes it from both lists, on the dashboard
+  *Best odds* sorts them by the chance of hearing back. The most competitive postings are the least likely to
+  reply, so each match gets a second, smaller Clef request: the posting's requirements against my resume (how
+  qualified, 0–4), how many applicants it draws (0–3), and which class years it's for. Georgia locations and
+  programs for first- and second-year students rank higher.
+- **Applied = gone.** A checkbox on each match marks it applied and removes it from every list, on the dashboard
   and on `/jobs`, live (with undo). What's left is only what I still need to apply to.
-- **Only the best buzz the phone.** Top-company matches with a good fit push through [ntfy](https://ntfy.sh) (tap
-  opens the posting). Everything else is in the Jobs panel and on `/jobs`, a two-column page for any other device
-  on the tailnet.
+- **Only the best buzz the phone.** Top-company matches with a good fit, and best-odds matches, push through
+  [ntfy](https://ntfy.sh) (tap opens the posting). Everything else is in the Jobs panel and on `/jobs`, a
+  three-column page for any other device on the tailnet.
 
 ## Architecture
 
@@ -148,6 +158,8 @@ ln -s "$PWD/bin/clef" ~/.local/bin/clef
 The systemd units assume the repo lives at `~/projects/clef`; edit `WorkingDirectory`/`ExecStart` if not.
 
 - **Finnhub** (optional): `FINNHUB_API_KEY=...` in `.env`.
+- **Resume** (optional, for *best odds*): a plain-text summary in `config/resume.txt` (git-ignored), ~1,500
+  characters. Without it, the one-line profile in `config/jobs.toml` is used.
 - **Fan readings** (optional, Clevo/TUXEDO chassis): `sudo ./scripts/setup-fans.sh` installs a sandboxed root
   helper that only reads fan duty.
 - `scripts/bench_clef.py` measures latency and VRAM against the running server.

@@ -87,7 +87,8 @@ class Decider:
         for item_id, source, published in db.pending_ids():
             self.enqueue(item_id, source, published)
 
-    async def _ask(self, state, questions: dict) -> dict:
+    async def ask(self, state, questions: dict) -> dict:
+        """One SystemOne request, shrinking the state if it overflows the ubatch."""
         limit = MAX_STATE_CHARS
         for _ in range(4):
             r = await self.client.post("/v1/systemone", json={"state": truncate(state, limit), "questions": questions})
@@ -123,7 +124,7 @@ class Decider:
             t0 = time.perf_counter()
             try:
                 questions = spec.questions(item) if callable(spec.questions) else spec.questions
-                resp = await self._ask(spec.state(item), questions)
+                resp = await self.ask(spec.state(item), questions)
             except TooLarge as e:
                 print(f"[decider] {item_id} doesn't fit even truncated: {e}", flush=True)
                 db.mark_error(item_id)

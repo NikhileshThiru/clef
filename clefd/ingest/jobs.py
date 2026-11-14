@@ -110,6 +110,18 @@ def excerpt(desc: str, limit: int = 1300) -> str:
     return (head + "\n" + "\n".join(keyed)).strip()[:limit]
 
 
+REQ_HEAD = re.compile(
+    r"(?i)qualifications|requirements|what (you'll|you will|you) (need|bring|have)|what we're looking for|"
+    r"who you are|about you|you (have|bring|might be|should have)|ideal candidate|we're looking for")
+
+
+def requirements(desc: str, limit: int = 1100) -> str:
+    """The posting's qualifications, from the first heading that introduces them (for the odds)."""
+    lines = [l.strip() for l in desc.splitlines() if l.strip()]
+    start = next((i for i, l in enumerate(lines) if len(l) < 80 and REQ_HEAD.search(l)), None)
+    return "\n".join(lines[start:])[:limit] if start is not None else ""
+
+
 # ---------------------------------------------------------------- adapters
 
 class NotModified(Exception):
@@ -379,7 +391,8 @@ async def candidate(p: Posting, via: str) -> None:
     db.insert_item({"id": item_id, "source": "jobs", "title": p.title, "url": p.url, "origin": p.company,
                     "summary": p.location, "published": p.posted or time.time(),
                     "meta": {"location": p.location, "via": via, "board": p.board,
-                             "excerpt": excerpt(p.description), **p.extra}})
+                             "excerpt": excerpt(p.description),
+                             "requirements": requirements(p.description), **p.extra}})
     decider.enqueue(item_id, "jobs", p.posted or time.time())
     bus.publish({"t": "ingest", "source": "jobs", "id": item_id, "title": p.title})
     print(f"[jobs] candidate: {p.company} | {p.title} | {via}", flush=True)
@@ -576,9 +589,10 @@ def interpret(item: dict, a: dict) -> dict:
     fit = a["fit"]["score"]
     if match:
         tier, tag = directory.classify(item["origin"], item["meta"].get("board", ""))
-        rank = config.jobs.get().get("ranking", {})
-        if tier == "top" and fit >= rank.get("push_min_fit", 2.5):
-            asyncio.get_running_loop().create_task(notify_match(item, term, tag))
+        loop = asyncio.get_running_loop()
+        if push_reason(tier, fit, None) == "top":
+            loop.create_task(notify_match(item, term, tag))
+        loop.create_task(assess_odds(item["id"], push=True))  # may push as "best odds" instead
         bus.publish({"t": "jobs_changed"})
     return {
         "label": "match" if match else "skip",
@@ -599,12 +613,138 @@ TERM_LABEL = {"spring_2027": "Spring '27", "summer_2027": "Summer '27", "fall_20
               "year_2028_or_later": "2028+", "unclear": ""}
 
 
-async def notify_match(item: dict, term: str, tag: str) -> None:
+async def notify_match(item: dict, term: str, tag: str, emoji: str = "briefcase") -> None:
     m = item["meta"]
     when = TERM_LABEL.get(term, "")
     await ntfy(f"{item['origin']}: {item['title']}",
                " · ".join(x for x in (when, tag, m.get("location"), f"posted {_ago(item['published'])}") if x),
-               click=item["url"], tags=["briefcase"], priority=4)
+               click=item["url"], tags=[emoji], priority=4)
+
+
+def push_reason(tier: str, fit: float | None, odds: float | None) -> str | None:
+    """Why a match goes to the phone: "top" (top company, good fit), "odds" (best odds), or None."""
+    cfg = config.jobs.get()
+    rank, oc = cfg.get("ranking", {}), cfg.get("odds", {})
+    if fit is None:
+        return None
+    if tier == "top" and fit >= rank.get("push_min_fit", 2.5):
+        return "top"
+    if odds is not None and fit >= oc.get("push_min_fit", 2.5) and odds >= oc.get("push_min_odds", 3.0):
+        return "odds"
+    return None
+
+
+# ---------------------------------------------------------------- best odds
+# Matches only get a second, smaller Clef request: the posting's requirements against the resume
+# (config/resume.txt, git-ignored), how many applicants it draws, and which class years it's for.
+# Kept out of the main request, which is already ~1,300 of its 2,048 tokens.
+
+RESUME = config.CONFIG_DIR / "resume.txt"
+GEORGIA = re.compile(r"(?i)\b(atlanta|georgia|alpharetta|marietta|kennesaw|norcross|sandy springs|peachtree)\b|,\s*GA\b")
+ODDS_WINDOW = 7 * 86400   # matches this recent get assessed if they missed it (Clef down, or older)
+PUSH_WINDOW = 3600        # a late assessment never pushes a match found longer ago than this
+
+
+def odds_questions() -> dict:
+    grad = config.jobs.get().get("odds", {}).get("graduation", "May 2028")
+    return {
+        "qualified": {"type": "score",
+                      "instructions": "Judging the posting's requirements against the student's resume, "
+                                      "how strong an applicant is this student?",
+                      "criteria": ["missing a hard requirement: a degree, major, class year, clearance or experience the resume doesn't show",
+                                   "weak: the posting wants skills or experience the resume barely shows",
+                                   "fair: meets the basic requirements, but nothing on the resume stands out for this work",
+                                   "strong: meets the requirements and has directly relevant experience or projects",
+                                   "standout: the resume closely matches the posting's stack and the work itself"]},
+        "competition": {"type": "score",
+                        "instructions": "How many applicants will this internship draw, compared with other software internships?",
+                        "criteria": ["a flood: a famous big tech company, AI lab, quant firm or hot startup that students everywhere target",
+                                     "many: a well-known tech or finance company",
+                                     "moderate: an established company students know but don't usually target, or a mid-size tech company",
+                                     "few: a non-tech company, a regional or little-known company, or a small startup"]},
+        "year": {"type": "choice", "instructions": "Which students is this internship for?",
+                 "criteria": {"early": "a program specifically for first- or second-year students (freshmen and sophomores)",
+                              "any": "undergraduates in general, juniors or rising seniors, or the posting doesn't say",
+                              "final": f"only students graduating before {grad}"}},
+    }
+
+
+def odds_state(item: dict) -> dict:
+    m = item["meta"]
+    try:
+        resume = RESUME.read_text().strip()
+    except FileNotFoundError:
+        resume = config.jobs.get().get("profile", {}).get("candidate", "")
+    s = {"resume": resume, "company": item["origin"], "title": item["title"],
+         "location": m.get("location") or "not stated",
+         "posting_requirements": m.get("requirements") or m.get("excerpt") or "not available"}
+    if yc := directory.yc_record(item["origin"], m.get("board", "")):
+        s["company_info"] = f"Y Combinator startup ({yc['batch']}), about {yc['team']} people"
+    return s
+
+
+def odds_of(o: dict | None, tier: str, location: str) -> tuple[float | None, list[str]]:
+    """Rank for "best odds" from Clef's answers, and the reasons worth showing."""
+    if not o:
+        return None, []
+    q, c, year = o["qualified"], o["competition"], o["year"]
+    if tier == "top":
+        c = min(c, 0.5)  # Clef sometimes underrates how many people apply to a listed top company
+    ga = bool(GEORGIA.search(location or ""))
+    early, final = year.get("early", 0), year.get("final", 0)
+    score = q + 0.8 * (c - 1.5) + 0.5 * early - 2.0 * final + (0.4 if ga else 0)
+    why = [w for w, on in (("strong match", q >= 3), ("fewer applicants", c >= 2), ("early-years program", early >= 0.5),
+                           ("Georgia", ga)) if on]
+    return round(score, 3), why
+
+
+_assessing: set[str] = set()
+
+
+async def assess_odds(item_id: str, push: bool) -> None:
+    """Ask Clef about a match's odds, save them, and push if it's a best-odds match found just now."""
+    if item_id in _assessing:
+        return
+    _assessing.add(item_id)
+    try:
+        await asyncio.sleep(0)  # let the decider save the match first
+        item = db.get_item(item_id)
+        if not item or item["label"] != "match":
+            return
+        try:
+            a = (await decider.ask(odds_state(item), odds_questions()))["answers"]
+        except Exception as e:  # odds are a bonus: never let them break anything
+            print(f"[jobs] odds failed for {item_id}: {e!r}", flush=True)
+            return
+        o = {"qualified": a["qualified"]["score"], "competition": a["competition"]["score"],
+             "year": a["year"]["probabilities"], "at": time.time()}
+        db.conn.execute("UPDATE items SET answers = json_set(COALESCE(answers, '{}'), '$.odds', json(?)) WHERE id = ?",
+                        (json.dumps(o), item_id))
+        ans = item.get("answers") or {}
+        tier, _ = directory.classify(item["origin"], item["meta"].get("board", ""))
+        odds, why = odds_of(o, tier, item["meta"].get("location", ""))
+        fit = ans.get("fit", {}).get("score")
+        print(f"[jobs] odds {odds:.2f} (q {o['qualified']:.1f} c {o['competition']:.1f}): {item['origin']} | {item['title']}",
+              flush=True)
+        if push and time.time() - item["ingested"] < PUSH_WINDOW and push_reason(tier, fit, odds) == "odds":
+            await notify_match(item, ans.get("term", {}).get("choice", ""), " · ".join(["best odds", *why]), "dart")
+        bus.publish({"t": "jobs_changed"})
+    finally:
+        _assessing.discard(item_id)
+
+
+async def odds_loop() -> None:
+    """Catch up on matches without odds: everything recent at startup, then anything missed."""
+    await asyncio.sleep(30)
+    while True:
+        rows = db.conn.execute(
+            "SELECT id FROM items WHERE source='jobs' AND label='match' AND ingested > ? "
+            "AND json_extract(answers, '$.odds') IS NULL ORDER BY ingested DESC",
+            (time.time() - ODDS_WINDOW,)).fetchall()
+        for (item_id,) in rows:
+            await assess_odds(item_id, push=True)  # pushes only if found within PUSH_WINDOW
+            await asyncio.sleep(0.5)  # leave room for live decisions
+        await asyncio.sleep(300)
 
 
 # ---------------------------------------------------------------- panel
@@ -618,18 +758,23 @@ def matches(hours: float = 48) -> list[dict]:
         (time.time() - hours * 3600,)).fetchall()
     cfg = config.jobs.get().get("ranking", {})
     bonus = {"top": cfg.get("top_bonus", 1.5), "startup": cfg.get("startup_bonus", 0.75)}
+    min_fit = config.jobs.get().get("odds", {}).get("min_fit", 2.0)
     out = []
     for r in rows:
         meta, ans = json.loads(r["meta"]), json.loads(r["answers"] or "{}")
         tier, tag = directory.classify(r["origin"], meta.get("board", ""))
         fit = ans.get("fit", {}).get("score")
+        odds, why = odds_of(ans.get("odds"), tier, meta.get("location", ""))
+        push = push_reason(tier, fit, odds)
         out.append({"id": r["id"], "company": r["origin"], "title": r["title"], "url": r["url"],
                     "location": meta.get("location", ""), "via": meta.get("via", ""),
                     "posted": r["published"], "found": r["ingested"],
                     "role": ans.get("role", {}).get("choice"), "term": TERM_LABEL.get(ans.get("term", {}).get("choice"), ""),
                     "tier": tier, "tag": tag, "fit": fit, "applied": r["applied"],
                     "rank": round((2.0 if fit is None else fit) + bonus.get(tier, 0), 3),
-                    "pushed": tier == "top" and fit is not None and fit >= cfg.get("push_min_fit", 2.5)})
+                    # "best odds" leaves out matches whose work fits poorly
+                    "odds": odds if odds is not None and fit is not None and fit >= min_fit else None,
+                    "why": why, "pushed": push is not None, "push": push})
     return out
 
 
@@ -663,4 +808,4 @@ def status() -> dict:
 
 
 def run_tasks() -> list:
-    return [simplify_loop(), sweep_loop("hot"), sweep_loop("cold"), companies_loop()]
+    return [simplify_loop(), sweep_loop("hot"), sweep_loop("cold"), companies_loop(), odds_loop()]

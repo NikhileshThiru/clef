@@ -30,6 +30,16 @@ top_bonus = 1.5         # added to fit for top companies
 startup_bonus = 0.75    # other active YC startups
 startup_min_team = 20   # Bay Area YC startups this big count as top
 
+[odds]
+# "Best odds": matches ranked by the chance of hearing back instead of by prestige. Clef reads each
+# posting's requirements against config/resume.txt (git-ignored) for how qualified you are (0-4),
+# and judges how many applicants it draws (0 a flood ... 3 few). Georgia locations and programs for
+# first- and second-year students rank higher; ones only for earlier graduates rank much lower.
+graduation = "May 2028"
+min_fit = 2.0           # the list leaves out matches whose work fits poorly
+push_min_fit = 2.5
+push_min_odds = 3.1     # also pushed to the phone: ~5 a weekday (top-company pushes are separate)
+
 [freshness]
 board_max_age_hours = 24      # boards with a posting timestamp: ignore anything older
 simplify_max_age_hours = 6    # widen to 24 if it feels too quiet

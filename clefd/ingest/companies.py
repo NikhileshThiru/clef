@@ -64,13 +64,17 @@ class Directory:
             self._top_slugs = {t.replace(" ", "") for t in self._top}
         return self._top
 
+    def yc_record(self, company: str, board: str = "") -> dict | None:
+        n, slug = norm(company), board_slug(board)
+        # Board names are often a short form ("cadence" for Cadence Design Systems), so only trust
+        # one for YC when it spells the same name.
+        return self.yc.get(n) or (self.yc.get(slug) if slug and slug == n.replace(" ", "") else None)
+
     def classify(self, company: str, board: str = "") -> tuple[str, str]:
         """(tier, tag) for a company, e.g. ("top", "YC S12 · SF") or ("", "")."""
         n, slug = norm(company), board_slug(board)
         top = self.top_names()
-        # Board names are often a short form ("cadence" for Cadence Design Systems), so only trust
-        # one for YC when it spells the same name.
-        yc = self.yc.get(n) or (self.yc.get(slug) if slug and slug == n.replace(" ", "") else None)
+        yc = self.yc_record(company, board)
         tag = ""
         if yc:
             tag = yc["batch"] + (" · SF" if yc["bay"] else "")

@@ -258,6 +258,7 @@ a { color: inherit; text-decoration: none; }
 .job-row .pos { color: var(--muted); font-size: 11px; width: 1.6em; text-align: right; flex-shrink: 0; }
 .job-row .tier { color: var(--fg-dim); border: 1px solid color-mix(in srgb, var(--fg-dim) 40%, transparent); border-radius: 2px; padding: 0 4px; flex-shrink: 0; }
 .job-row .tier.top { color: var(--src-jobs); border-color: color-mix(in srgb, var(--src-jobs) 55%, transparent); }
+.job-row .tier.odds { color: var(--sky); border-color: color-mix(in srgb, var(--sky) 55%, transparent); }
 .job-row .meter { flex-shrink: 0; }
 .job-li { display: flex; align-items: flex-start; gap: 2px; }
 .job-li > a { flex: 1; min-width: 0; }
