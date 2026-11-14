@@ -1,8 +1,8 @@
-// Top right: internship matches. "latest" is every match, newest first (anything found in the
-// last 30 min is highlighted); "best today" is today's matches sorted by fit + company tier;
-// "best odds" is today's matches sorted by the chance of hearing back (resume vs requirements,
-// how many people apply).
-// Ticking the box marks a match applied, which removes it here and on /jobs.
+// Top right: internship matches from the past week, newest first, split by day (anything found in
+// the last 30 min is highlighted). "latest" is every match; "top" is top-company matches with a good
+// fit; "best odds" is matches most likely to hear back (resume vs requirements, how many apply).
+// Top and best odds are what pushed to the phone. Nothing resets at midnight: a match stays until
+// its box is ticked, which marks it applied and removes it here and on /jobs.
 import { ago, debounce, esc, etDateTime, meter, setApplied } from "../util.js";
 
 const body = document.getElementById("jobs-body");
@@ -10,23 +10,44 @@ const meta = document.getElementById("jobs-meta");
 const tabs = document.getElementById("jobs-tabs");
 const NEW_S = 30 * 60;
 
+const VIEWS = {
+  latest: { keep: () => true, empty: "nothing left to apply to" },
+  top: { keep: (m) => m.top, empty: "no top-company matches left to apply to" },
+  odds: { keep: (m) => m.best, empty: "no best-odds matches left to apply to" },
+};
 let view = "latest";
 try { view = localStorage.getItem("clef.jobs.view") || "latest"; } catch {}
+if (!VIEWS[view]) view = view === "best" ? "top" : "latest";  // "best" was the old daily ranking
 
 function chip(j) {
-  const odds = j.push === "odds" ? `<span class="tier odds">★ best odds</span>` : "";
-  if (j.tier === "top") return `<span class="tier top">${j.push === "top" ? "★ " : ""}${esc(j.tag || "top")}</span>${odds}`;
+  const odds = j.best ? `<span class="tier odds">★ best odds</span>` : "";
+  if (j.tier === "top") return `<span class="tier top">${j.top ? "★ " : ""}${esc(j.tag || "top")}</span>${odds}`;
   if (j.tier === "startup") return `<span class="tier">${esc(j.tag)}</span>${odds}`;
   return odds;
 }
 
-const ranked = (list, key) => list.filter((m) => m[key] != null).sort((a, b) => b[key] - a[key]);
+const dayKey = (ts) => new Date(ts * 1000).toLocaleDateString("en-US", { timeZone: "America/New_York" });
+function dayLabel(ts) {
+  const d = dayKey(ts);
+  if (d === dayKey(Date.now() / 1000)) return "today";
+  if (d === dayKey(Date.now() / 1000 - 86400)) return "yesterday";
+  return new Date(ts * 1000).toLocaleDateString("en-US", { timeZone: "America/New_York", weekday: "long", month: "short", day: "numeric" });
+}
 
-function row(j, i) {
-  const isNew = view === "latest" && Date.now() / 1000 - j.found < NEW_S;
+function withDays(list) {
+  let current = null;
+  return list.map((j) => {
+    const d = dayKey(j.found);
+    const head = d !== current ? `<li class="day">${esc(dayLabel(j.found))}</li>` : "";
+    current = d;
+    return head + row(j);
+  }).join("");
+}
+
+function row(j) {
+  const isNew = Date.now() / 1000 - j.found < NEW_S;
   return `<li class="job-li"><button class="apply" data-id="${esc(j.id)}" title="mark applied (removes it)"></button><a class="row job-row${isNew ? " new" : ""}${j.tier === "top" ? " top" : ""}" href="${esc(j.url)}" target="_blank" rel="noopener">
     <div class="job-top">
-      ${view !== "latest" ? `<span class="pos">${i + 1}</span>` : ""}
       <span class="company">${esc(j.company)}</span>
       <span class="role-title">${esc(j.title)}</span>
       <span class="grow"></span>
@@ -62,23 +83,20 @@ function render() {
   if (!last) return;
   const { matches, status } = last;
   const todayAll = matches.filter((m) => m.found >= status.today_start);
-  const applied = todayAll.filter((m) => m.applied).length;
+  const applied = matches.filter((m) => m.applied && m.applied >= status.today_start).length;
   const pushed = todayAll.filter((m) => m.pushed).length;
-  const today = todayAll.filter((m) => !m.applied);
-  meta.textContent = `${today.length} to apply${applied ? ` · ${applied} applied` : ""} ·`;
+  const list = matches.filter((m) => !m.applied && VIEWS[view].keep(m));
+  meta.textContent = `${list.length} to apply${applied ? ` · ${applied} applied today` : ""} ·`;
   tabs.querySelectorAll("button").forEach((b) => b.classList.toggle("on", b.dataset.view === view));
-  const list = view === "best" ? ranked(today, "rank") : view === "odds" ? ranked(today, "odds") : matches.filter((m) => !m.applied);
-  const empty = view === "latest"
-    ? `<div class="empty">nothing left to apply to<br><span class="dim">top matches push to your phone the moment clef approves them</span></div>`
-    : `<div class="empty">nothing left to apply to today</div>`;
-  body.innerHTML = `<div class="jobs-wrap">${list.length ? `<ul class="list">${list.map(row).join("")}</ul>` : empty}` +
+  const empty = `<div class="empty">${VIEWS[view].empty}<br><span class="dim">top and best-odds matches push to your phone the moment clef approves them</span></div>`;
+  body.innerHTML = `<div class="jobs-wrap">${list.length ? `<ul class="list">${withDays(list)}</ul>` : empty}` +
     `<div class="jobs-foot">${undo
       ? `<span class="undo-msg">✓ applied: ${esc(undo.job.company)}</span> · <button class="undo">undo</button>`
       : footer(status, pushed)}</div></div>`;
 }
 
 async function refresh() {
-  last = await fetch("/api/jobs?hours=48").then((r) => r.json());
+  last = await fetch("/api/jobs?hours=168").then((r) => r.json());
   render();
 }
 

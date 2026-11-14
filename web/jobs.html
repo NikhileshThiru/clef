@@ -31,15 +31,14 @@
       border: 1px solid color-mix(in srgb, var(--src-jobs) 60%, transparent); border-radius: 4px; padding: 8px 14px; font-size: 13px; display: none; }
     #toast.on { display: block; }
     #toast button { font: inherit; color: var(--src-jobs); background: none; border: 0; cursor: pointer; text-decoration: underline; margin-left: 8px; }
-    .job { display: grid; grid-template-columns: auto 1fr auto; gap: 2px 12px; padding: 8px 10px; border-left: 2px solid transparent; border-radius: 3px; }
+    .job { display: grid; grid-template-columns: 1fr auto; gap: 2px 12px; padding: 8px 10px; border-left: 2px solid transparent; border-radius: 3px; }
     .job:hover { background: var(--bg-light); }
     .job.new { border-left-color: var(--src-jobs); background: color-mix(in srgb, var(--src-jobs) 8%, transparent); }
-    .job .pos { color: var(--muted); font-size: 12px; min-width: 1.6em; text-align: right; }
     .job .what { color: var(--fg-bright); min-width: 0; }
     .job .what b { color: var(--fg-bright); }
     .job.top .what b { color: var(--src-jobs); }
     .job .when { color: var(--fg-dim); font-size: 12px; text-align: right; }
-    .job .info { color: var(--fg-dim); font-size: 12px; grid-column: 2 / -1; display: flex; gap: 8px; flex-wrap: wrap; align-items: baseline; }
+    .job .info { color: var(--fg-dim); font-size: 12px; grid-column: 1 / -1; display: flex; gap: 8px; flex-wrap: wrap; align-items: baseline; }
     .tier { color: var(--fg-dim); border: 1px solid color-mix(in srgb, var(--fg-dim) 40%, transparent); border-radius: 2px; padding: 0 4px; }
     .tier.top { color: var(--src-jobs); border-color: color-mix(in srgb, var(--src-jobs) 55%, transparent); }
     .tier.odds { color: var(--sky); border-color: color-mix(in srgb, var(--sky) 55%, transparent); }
@@ -47,12 +46,12 @@
     .empty { height: auto; padding: 40px 0; }
     @media (max-width: 1100px) {
       .cols { grid-template-columns: minmax(0, 1fr); gap: 8px; }
-      #best-col { order: -2; }
+      #top-col { order: -2; }
       #odds-col { order: -1; }
     }
     @media (max-width: 800px) {
-      .job { grid-template-columns: auto 1fr; }
-      .job .when { grid-column: 2; text-align: left; }
+      .job { grid-template-columns: 1fr; }
+      .job .when { text-align: left; }
     }
   </style>
 </head>
@@ -61,9 +60,9 @@
     <h1>CLEF · JOBS</h1>
     <div class="sub" id="sub">loading…</div>
     <div class="cols">
-      <section id="latest-col"><h2 class="col">Latest <span>every match, newest first</span></h2><div id="latest"></div></section>
-      <section id="best-col"><h2 class="col">Today's best <span>role fit + company, ★ pushed to phone</span></h2><div id="best"></div></section>
-      <section id="odds-col"><h2 class="col">Best odds <span>most likely to hear back, ★ pushed to phone</span></h2><div id="odds"></div></section>
+      <section id="latest-col"><h2 class="col">Latest <span>every match</span></h2><div id="latest"></div></section>
+      <section id="top-col"><h2 class="col">Top <span>top companies, good fit · pushed to phone</span></h2><div id="top"></div></section>
+      <section id="odds-col"><h2 class="col">Best odds <span>most likely to hear back · pushed to phone</span></h2><div id="odds"></div></section>
     </div>
     <details id="applied-box"><summary>APPLIED <span id="applied-n"></span></summary><div id="applied"></div></details>
     <div id="toast"></div>
@@ -73,17 +72,16 @@
     const day = (ts) => new Date(ts * 1000).toLocaleDateString("en-US", { timeZone: "America/New_York", weekday: "long", month: "short", day: "numeric" });
 
     function chip(j) {
-      const odds = j.push === "odds" ? `<span class="tier odds">★ best odds</span>` : "";
-      if (j.tier === "top") return `<span class="tier top">${j.push === "top" ? "★ " : ""}${esc(j.tag || "top")}</span>${odds}`;
+      const odds = j.best ? `<span class="tier odds">★ best odds</span>` : "";
+      if (j.tier === "top") return `<span class="tier top">${j.top ? "★ " : ""}${esc(j.tag || "top")}</span>${odds}`;
       if (j.tier === "startup") return `<span class="tier">${esc(j.tag)}</span>${odds}`;
       return odds;
     }
 
-    function job(j, pos, highlight, why) {
+    function job(j, highlight, why) {
       const isNew = highlight && !j.applied && Date.now() / 1000 - j.found < 3600;
       return `<div class="item${j.applied ? " done" : ""}"><button class="apply" data-id="${esc(j.id)}"
         title="${j.applied ? "not applied after all (puts it back)" : "mark applied (removes it)"}"></button><a class="job${isNew ? " new" : ""}${j.tier === "top" ? " top" : ""}" href="${esc(j.url)}" target="_blank" rel="noopener">
-        <span class="pos">${pos ?? ""}</span>
         <span class="what"><b>${esc(j.company)}</b> · ${esc(j.title)}</span>
         <span class="when" title="${etDateTime(j.found)}">${ago(j.found)} ago</span>
         <span class="info">${chip(j)}${why && j.why.length ? `<span class="why">${esc(j.why.join(" · "))}</span>` : ""}${[j.term, j.location].filter(Boolean).map(esc).join(" · ")}
@@ -102,29 +100,28 @@
       const n = (status.boards.hot || 0) + (status.boards.cold || 0);
       const matches = all.filter((m) => !m.applied);
       const applied = all.filter((m) => m.applied).sort((a, b) => b.applied - a.applied);
-      const today = matches.filter((m) => m.found >= status.today_start);
+      const top = matches.filter((m) => m.top), odds = matches.filter((m) => m.best);
       const appliedToday = applied.filter((m) => m.applied >= status.today_start).length;
       document.getElementById("sub").textContent =
-        `${today.length} to apply today · ${appliedToday} applied today · ${matches.length} open in the last 7 days · ` +
-        `watching ${n.toLocaleString()} job boards + Simplify`;
+        `${top.length} top · ${odds.length} best odds · ${matches.length} in all to apply to (last 7 days) · ` +
+        `${appliedToday} applied today · watching ${n.toLocaleString()} job boards + Simplify`;
 
-      let latest = "", current = "";
-      for (const j of matches) {
-        const d = day(j.found);
-        if (d !== current) { latest += `<h2>${d}</h2>`; current = d; }
-        latest += job(j, null, true);
-      }
-      document.getElementById("latest").innerHTML = latest ||
+      // Each column is newest first, split by day, so anything missed yesterday is right below today.
+      const byDay = (list, why) => {
+        let html = "", current = "";
+        for (const j of list) {
+          const d = day(j.found);
+          if (d !== current) { html += `<h2>${d}</h2>`; current = d; }
+          html += job(j, true, why);
+        }
+        return html;
+      };
+      document.getElementById("latest").innerHTML = byDay(matches) ||
         `<div class="empty">No fresh matches yet. They appear here within minutes of posting.</div>`;
-      document.getElementById("best").innerHTML = today.length
-        ? [...today].sort((a, b) => b.rank - a.rank).map((j, i) => job(j, i + 1, false)).join("")
-        : `<div class="empty">Nothing left to apply to today.</div>`;
-      const odds = today.filter((m) => m.odds != null).sort((a, b) => b.odds - a.odds);
-      document.getElementById("odds").innerHTML = odds.length
-        ? odds.map((j, i) => job(j, i + 1, false, true)).join("")
-        : `<div class="empty">Nothing left to apply to today.</div>`;
+      document.getElementById("top").innerHTML = byDay(top) || `<div class="empty">No top-company matches left to apply to.</div>`;
+      document.getElementById("odds").innerHTML = byDay(odds, true) || `<div class="empty">No best-odds matches left to apply to.</div>`;
       document.getElementById("applied-n").textContent = `(${applied.length} in the last 7 days)`;
-      document.getElementById("applied").innerHTML = applied.map((j) => job(j, null, false)).join("");
+      document.getElementById("applied").innerHTML = applied.map((j) => job(j, false)).join("");
     }
 
     function toast(j) {

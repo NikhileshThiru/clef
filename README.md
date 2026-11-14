@@ -61,13 +61,13 @@ The point is to apply in the first few minutes, so only sources that show new po
   posting Master's/PhD-only (unless the posting itself mentions undergrads), skips it up front.
 - **Only new postings alert.** The first look at a board records what's there silently; after that a posting alerts
   only if it's new since the last check *and* fresh by its own timestamp.
-- **Three lists.** *Latest* is every match, newest first, for applying in the first minutes. *Today's best* sorts the
-  day's matches by Clef's fit score plus a company bonus: a hand-kept list of top companies (big tech, quant, AI
-  labs, strong startups) and YC's public directory, where established Bay Area YC startups rank alongside big tech.
-  *Best odds* sorts them by the chance of hearing back. The most competitive postings are the least likely to
-  reply, so each match gets a second, smaller Clef request: the posting's requirements against my resume (how
-  qualified, 0–4), how many applicants it draws (0–3), and which class years it's for. Georgia locations and
-  programs for first- and second-year students rank higher.
+- **Three lists.** *Latest* is every match. *Top* is top-company matches with a good fit: a hand-kept list (big
+  tech, quant, AI labs, strong startups) plus YC's public directory, where established Bay Area YC startups count
+  alongside big tech. *Best odds* is matches I'm most likely to hear back from. The most competitive postings are
+  the least likely to reply, so each match gets a second, smaller Clef request: the posting's requirements against
+  my resume (how qualified, 0–4), how many applicants it draws (0–3), and which class years it's for. Georgia
+  locations and programs for first- and second-year students count in its favor. Every list is newest first,
+  split by day, over the past week: nothing resets at midnight, so a day behind is just scrolling down.
 - **Applied = gone.** A checkbox on each match marks it applied and removes it from every list, on the dashboard
   and on `/jobs`, live (with undo). What's left is only what I still need to apply to.
 - **Only the best buzz the phone.** Top-company matches with a good fit, and best-odds matches, push through

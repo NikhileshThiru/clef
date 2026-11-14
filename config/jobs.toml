@@ -23,22 +23,20 @@ min_internship = 0.75   # P(a real internship/co-op: not full-time, new grad, or
 min_bachelors = 0.4     # P(open to students pursuing a bachelor's; rejects PhD/master's-only and new grad)
 
 [ranking]
-# Every match is listed. "Today's best" sorts by Clef's fit score (0-4) plus a company bonus,
-# and only top-company matches with a good fit push to the phone.
+# Every match is in Latest. Top-company matches with a good fit are also in Top and push to the
+# phone. Each list is newest first over the past week, until marked applied.
 push_min_fit = 2.5      # 0 poor, 1 weak, 2 okay, 3 good, 4 great
-top_bonus = 1.5         # added to fit for top companies
-startup_bonus = 0.75    # other active YC startups
 startup_min_team = 20   # Bay Area YC startups this big count as top
 
 [odds]
-# "Best odds": matches ranked by the chance of hearing back instead of by prestige. Clef reads each
+# "Best odds": the chance of hearing back, instead of prestige. Clef reads each
 # posting's requirements against config/resume.txt (git-ignored) for how qualified you are (0-4),
 # and judges how many applicants it draws (0 a flood ... 3 few). Georgia locations and programs for
 # first- and second-year students rank higher; ones only for earlier graduates rank much lower.
 graduation = "May 2028"
-min_fit = 2.0           # the list leaves out matches whose work fits poorly
+# Matches at or above both are in Best odds and push to the phone: ~5 a weekday.
 push_min_fit = 2.5
-push_min_odds = 3.1     # also pushed to the phone: ~5 a weekday (top-company pushes are separate)
+push_min_odds = 3.1
 
 [freshness]
 board_max_age_hours = 24      # boards with a posting timestamp: ignore anything older

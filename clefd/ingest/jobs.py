@@ -590,7 +590,7 @@ def interpret(item: dict, a: dict) -> dict:
     if match:
         tier, tag = directory.classify(item["origin"], item["meta"].get("board", ""))
         loop = asyncio.get_running_loop()
-        if push_reason(tier, fit, None) == "top":
+        if lists(tier, fit, None)[0]:
             loop.create_task(notify_match(item, term, tag))
         loop.create_task(assess_odds(item["id"], push=True))  # may push as "best odds" instead
         bus.publish({"t": "jobs_changed"})
@@ -621,17 +621,15 @@ async def notify_match(item: dict, term: str, tag: str, emoji: str = "briefcase"
                click=item["url"], tags=[emoji], priority=4)
 
 
-def push_reason(tier: str, fit: float | None, odds: float | None) -> str | None:
-    """Why a match goes to the phone: "top" (top company, good fit), "odds" (best odds), or None."""
+def lists(tier: str, fit: float | None, odds: float | None) -> tuple[bool, bool]:
+    """(top, best odds): the lists a match is on besides Latest. Making either one pushes it to the phone."""
     cfg = config.jobs.get()
     rank, oc = cfg.get("ranking", {}), cfg.get("odds", {})
     if fit is None:
-        return None
-    if tier == "top" and fit >= rank.get("push_min_fit", 2.5):
-        return "top"
-    if odds is not None and fit >= oc.get("push_min_fit", 2.5) and odds >= oc.get("push_min_odds", 3.0):
-        return "odds"
-    return None
+        return False, False
+    top = tier == "top" and fit >= rank.get("push_min_fit", 2.5)
+    best = odds is not None and fit >= oc.get("push_min_fit", 2.5) and odds >= oc.get("push_min_odds", 3.1)
+    return top, best
 
 
 # ---------------------------------------------------------------- best odds
@@ -726,7 +724,8 @@ async def assess_odds(item_id: str, push: bool) -> None:
         fit = ans.get("fit", {}).get("score")
         print(f"[jobs] odds {odds:.2f} (q {o['qualified']:.1f} c {o['competition']:.1f}): {item['origin']} | {item['title']}",
               flush=True)
-        if push and time.time() - item["ingested"] < PUSH_WINDOW and push_reason(tier, fit, odds) == "odds":
+        top, best = lists(tier, fit, odds)
+        if push and best and not top and time.time() - item["ingested"] < PUSH_WINDOW:  # top already pushed
             await notify_match(item, ans.get("term", {}).get("choice", ""), " · ".join(["best odds", *why]), "dart")
         bus.publish({"t": "jobs_changed"})
     finally:
@@ -749,32 +748,26 @@ async def odds_loop() -> None:
 
 # ---------------------------------------------------------------- panel
 
-def matches(hours: float = 48) -> list[dict]:
-    """Newest first. Each match carries its company tier and a rank for the "today's best" list."""
+def matches(hours: float = 168) -> list[dict]:
+    """Newest first, with the company tier and which lists (top, best odds) each match is on."""
     rows = db.conn.execute(
         "SELECT i.id, title, origin, url, published, ingested, meta, answers, a.at AS applied FROM items i "
         "LEFT JOIN job_applied a ON a.id = i.id "
         "WHERE source='jobs' AND label='match' AND ingested > ? ORDER BY ingested DESC",
         (time.time() - hours * 3600,)).fetchall()
-    cfg = config.jobs.get().get("ranking", {})
-    bonus = {"top": cfg.get("top_bonus", 1.5), "startup": cfg.get("startup_bonus", 0.75)}
-    min_fit = config.jobs.get().get("odds", {}).get("min_fit", 2.0)
     out = []
     for r in rows:
         meta, ans = json.loads(r["meta"]), json.loads(r["answers"] or "{}")
         tier, tag = directory.classify(r["origin"], meta.get("board", ""))
         fit = ans.get("fit", {}).get("score")
         odds, why = odds_of(ans.get("odds"), tier, meta.get("location", ""))
-        push = push_reason(tier, fit, odds)
+        top, best = lists(tier, fit, odds)
         out.append({"id": r["id"], "company": r["origin"], "title": r["title"], "url": r["url"],
                     "location": meta.get("location", ""), "via": meta.get("via", ""),
                     "posted": r["published"], "found": r["ingested"],
                     "role": ans.get("role", {}).get("choice"), "term": TERM_LABEL.get(ans.get("term", {}).get("choice"), ""),
                     "tier": tier, "tag": tag, "fit": fit, "applied": r["applied"],
-                    "rank": round((2.0 if fit is None else fit) + bonus.get(tier, 0), 3),
-                    # "best odds" leaves out matches whose work fits poorly
-                    "odds": odds if odds is not None and fit is not None and fit >= min_fit else None,
-                    "why": why, "pushed": push is not None, "push": push})
+                    "odds": odds, "why": why, "top": top, "best": best, "pushed": top or best})
     return out
 
 
