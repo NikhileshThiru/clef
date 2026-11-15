@@ -32,7 +32,7 @@ decisions: about **320 ms per decision** on an RTX 3060 laptop GPU, and 200+ dec
 
 | Panel | Source | What Clef decides |
 |---|---|---|
-| **Jobs** | ~2,350 Greenhouse, Lever, Ashby, SmartRecruiters and Workday boards + SimplifyJobs | Internship or not, role (SWE, AI/ML, data, infra, quant, frontend…), term, US, bachelor's eligible, how well the work fits me (0–4), and for matches, how likely I am to hear back |
+| **Jobs** | ~2,600 company job boards, Amazon/Google/Apple/TikTok careers, SimplifyJobs + vanshb03 listings | Internship or not, role (SWE, AI/ML, data, infra, quant, frontend…), term, US, bachelor's eligible, how well the work fits me (0–4), and for matches, how likely I am to hear back |
 | **News** | Hacker News, RSS, Google News, Finnhub | Topic, relevance, breaking, and whether it's the same story as an earlier headline |
 | **Core** | Every event above | Nothing: it visualizes the decisions as they happen |
 | *(no panel)* | GPU, CPU, RAM, fans, battery | Is something actually wrong? Alerts only on sustained problems, pushed to the phone |
@@ -50,12 +50,17 @@ the dashboard stream back out to their moon. Without events it only breathes whi
 The point is to apply in the first few minutes, so only sources that show new postings fast are used:
 
 - **Company job boards, polled directly.** The board list is mined daily from SimplifyJobs' 17k internship listings:
-  every board that has ever posted an internship. Boards with an internship in the last 120 days are polled every
-  3 minutes, the rest every 15. ETags make unchanged boards a free `304`.
-- **SimplifyJobs `listings.json`** (refreshes every ~30 min) as a catch-all for custom career sites. Its listings
-  have no description, so Clef would be judging from the title alone. Each one's own page is read instead: the
-  schema.org `JobPosting` most career sites embed for Google Jobs, the Greenhouse API for Greenhouse boards embedded
-  on a company's site (`?gh_jid=`), or else the page's text from the title down.
+  every Greenhouse, Lever, Ashby, SmartRecruiters, Workday, Eightfold (Microsoft, Qualcomm, PayPal…) and Workable
+  board that has ever posted an internship. Companies that embed a Greenhouse board in their own site
+  (`?gh_jid=`, like Waymo and Stripe) are traced back to it once. Boards with an internship in the last 120 days
+  are polled every 3 minutes, the rest every 15. ETags make unchanged boards a free `304`.
+- **Big companies' own career sites**: Amazon, Google, Apple and TikTok, through the same JSON their sites load.
+  Meta and Tesla block scripted requests, so those two come only from the listings below.
+- **Community listings** from SimplifyJobs (refreshes every ~30 min) and vanshb03/CSCareers (~4 h, ~900 postings a
+  month Simplify doesn't have) as catch-alls for custom career sites. Their postings have no description, so Clef
+  would be judging from the title alone. Each one's own page is read instead: the schema.org `JobPosting` most
+  career sites embed for Google Jobs, the Greenhouse API for embedded Greenhouse boards, or else the page's text
+  from the title down.
 - **Grad-only roles never reach Clef.** Clef judged "open to bachelor's students?" from titles like "Research
   Scientist Intern" and said yes 95% of the time. Now a title naming a graduate degree, or Simplify tagging a
   posting Master's/PhD-only (unless the posting itself mentions undergrads), skips it up front.
@@ -70,16 +75,20 @@ The point is to apply in the first few minutes, so only sources that show new po
   split by day, over the past week: nothing resets at midnight, so a day behind is just scrolling down.
 - **Applied = gone.** A checkbox on each match marks it applied and removes it from every list, on the dashboard
   and on `/jobs`, live (with undo). What's left is only what I still need to apply to.
-- **Only the best buzz the phone.** Top-company matches with a good fit, and best-odds matches, push through
-  [ntfy](https://ntfy.sh) (tap opens the posting). Everything else is in the Jobs panel and on `/jobs`, a
-  three-column page for any other device on the tailnet.
+- **Taken down = gone.** Polling already keeps each board's current posting ids, so a match missing from its
+  board was taken down. Workday lists only its newest 20, so each Workday match is looked up on its own (404 =
+  gone). Simplify's "inactive" flag is sometimes wrong, so those are confirmed on the posting's own page first.
+  Anything unsure stays listed: a dead link costs a click, a hidden live posting costs the application.
+- **Only the best buzz the phone.** Top-company matches with a good fit push through [ntfy](https://ntfy.sh) (tap
+  opens the posting). Everything else, best odds included, is in the Jobs panel and on `/jobs`, a three-column
+  page for any other device on the tailnet. (`push = true` under `[odds]` makes best odds push too.)
 
 ## Architecture
 
 ```mermaid
 flowchart LR
     subgraph Ingest
-        B[2,350 job boards<br/>+ Simplify]
+        B[2,600 job boards<br/>+ Amazon · Google · Apple · TikTok<br/>+ Simplify · vanshb03]
         N[HN · RSS · Google News]
         S[sensors · NVML]
     end

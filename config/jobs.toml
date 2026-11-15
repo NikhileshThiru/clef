@@ -1,12 +1,13 @@
 # Internship watcher. Reloads on save.
 #
 # Sources, fastest first:
-#   1. Company job boards polled directly (Greenhouse, Lever, Ashby, SmartRecruiters, Workday).
+#   1. Company job boards polled directly (Greenhouse, Lever, Ashby, SmartRecruiters, Workday,
+#      Eightfold, Workable), and Amazon's, Google's, Apple's and TikTok's own career sites.
 #      A posting shows up there the moment it's published: minutes of latency.
 #      The board list is mined daily from Simplify's listings (every company that has posted
 #      internships), plus anything you add under [extra_boards].
-#   2. SimplifyJobs/Summer2027-Internships listings.json (refreshes every ~30 min), as a catch-all
-#      for companies on custom career sites.
+#   2. Listings kept by SimplifyJobs and vanshb03 (CSCareers), as catch-alls for companies on
+#      custom career sites. Meta and Tesla block scripted requests, so they come only from here.
 # A posting only alerts if it is new since the last check AND fresh by its own timestamp.
 
 [profile]
@@ -34,18 +35,20 @@ startup_min_team = 20   # Bay Area YC startups this big count as top
 # and judges how many applicants it draws (0 a flood ... 3 few). Georgia locations and programs for
 # first- and second-year students rank higher; ones only for earlier graduates rank much lower.
 graduation = "May 2028"
-# Matches at or above both are in Best odds and push to the phone: ~5 a weekday.
-push_min_fit = 2.5
-push_min_odds = 3.1
+# Matches at or above both are in Best odds: ~5 a weekday.
+min_fit = 2.5
+min_odds = 3.1
+push = false            # true: Best odds matches buzz the phone too (Top always does)
 
 [freshness]
 board_max_age_hours = 24      # boards with a posting timestamp: ignore anything older
 simplify_max_age_hours = 6    # widen to 24 if it feels too quiet
+vansh_max_age_hours = 12      # vanshb03's list syncs every ~4 h
 
 [polling]
 hot_cycle_seconds = 180       # boards that posted an internship in the last 120 days
 cold_cycle_seconds = 900      # everything else
-simplify_poll_seconds = 300
+simplify_poll_seconds = 300   # both listings (ETags make unchanged ones free)
 
 # Boards to watch even if Simplify has never listed them. Use the name from the board URL:
 #   boards.greenhouse.io/<name>, jobs.lever.co/<name>, jobs.ashbyhq.com/<name>

@@ -2,11 +2,12 @@
 
 Two kinds of source:
   * Company job boards polled directly. The board list is every Greenhouse / Lever /
-    Ashby / SmartRecruiters / Workday board that has ever posted an internship
-    according to Simplify's listings (~2,300 boards), refreshed daily. Boards that
-    posted an internship in the last 120 days are polled every few minutes, the
-    rest every 15 minutes. Conditional GETs (ETag) make unchanged boards nearly free.
-  * Simplify's listings.json as a catch-all for custom career sites.
+    Ashby / SmartRecruiters / Workday / Eightfold / Workable board that has ever posted an
+    internship according to Simplify's listings (~2,600 boards), refreshed daily, plus
+    Amazon's, Google's, Apple's and TikTok's own career sites. Boards that posted an
+    internship in the last 120 days are polled every few minutes, the rest every 15 minutes.
+    Conditional GETs (ETag) make unchanged boards nearly free.
+  * Simplify's and vanshb03's listings as catch-alls for custom career sites.
 
 A posting alerts only if it is new since the last check (the first check of a board
 records what's there silently) and fresh by its own timestamp. Only titles that look
@@ -30,7 +31,12 @@ from ..notify import ntfy
 from ..decider import Spec, decider, register
 from .companies import directory, refresh_loop as companies_loop
 
-SIMPLIFY_URL = "https://raw.githubusercontent.com/SimplifyJobs/Summer2027-Internships/dev/.github/scripts/listings.json"
+# Community-kept listings: catch-alls for career sites with no API. Simplify's is also where the board
+# list comes from. vanshb03's (CSCareers) has ~900 postings a month Simplify doesn't, behind short links.
+LISTINGS = {
+    "simplify": "https://raw.githubusercontent.com/SimplifyJobs/Summer2027-Internships/dev/.github/scripts/listings.json",
+    "vansh": "https://raw.githubusercontent.com/vanshb03/Summer2027-Internships/dev/.github/scripts/listings.json",
+}
 UA = "Mozilla/5.0 (X11; Linux x86_64) clef-jobwatch/0.1 (personal internship alerts)"
 INTERN_TITLE = re.compile(
     r"(?i)\b(intern(ship)?s?|co-?op|student|apprentice(ship)?|summer (analyst|associate|engineer|scholar|fellow)|"
@@ -47,6 +53,10 @@ HOT_DAYS = 120
 ALERT_KEEP_DAYS = 14
 
 db.conn.executescript("""
+CREATE TABLE IF NOT EXISTS job_closed (
+    id TEXT PRIMARY KEY,                -- items.id of a match whose posting was taken down
+    at REAL NOT NULL
+);
 CREATE TABLE IF NOT EXISTS job_applied (
     id TEXT PRIMARY KEY,                -- items.id of the match
     at REAL NOT NULL
@@ -226,6 +236,154 @@ async def detail_workday(c, p: Posting):
         p.description = _text(info.get("jobDescription"))
 
 
+def _day(ts: float | None) -> float | None:
+    """A date with no time of day: count it as the end of that day, so "today" is never too old."""
+    return min(time.time(), ts + 86400) if ts else None
+
+
+# Big companies' own career sites, and platforms many smaller companies share. Searches for interns,
+# newest first, so (like Workday) a poll sees the newest slice, not the whole list.
+
+async def fetch_amazon(c, name, etag):
+    r = await c.get("https://www.amazon.jobs/en/search.json", params={
+        "base_query": "intern", "sort": "recent", "result_limit": 100, "offset": 0, "country": "USA"})
+    r.raise_for_status()
+    from datetime import datetime
+    out = []
+    for j in r.json().get("jobs", []):
+        try:
+            day = datetime.strptime(j.get("posted_date", ""), "%B %d, %Y").timestamp()
+        except ValueError:
+            day = None
+        desc = "\n".join(j.get(k) or "" for k in ("description", "basic_qualifications", "preferred_qualifications"))
+        out.append(Posting("amazon:jobs", str(j.get("id_icims") or j["id"]), "", j["title"],
+                           "https://www.amazon.jobs" + j["job_path"], j.get("normalized_location") or j.get("location", ""),
+                           _day(day), _text(desc)))
+    return None, out
+
+
+def _eightfold_domain(host: str) -> str:
+    """Eightfold's API wants the company's domain: microsoft.com, or <name>.com for <name>.eightfold.ai."""
+    return "microsoft.com" if host.endswith("microsoft.com") else host.split(".")[0] + ".com"
+
+
+async def fetch_eightfold(c, host, etag):
+    r = await c.get(f"https://{host}/api/pcsx/search", params={
+        "domain": _eightfold_domain(host), "query": "intern", "start": 0, "sort_by": "timestamp"})
+    r.raise_for_status()
+    return None, [
+        Posting(f"eightfold:{host}", str(p["id"]), "", p["name"],
+                f"https://{host}" + (p.get("positionUrl") or f"/careers/job/{p['id']}"),
+                "; ".join(p.get("locations") or []), p.get("postedTs"))
+        for p in (r.json().get("data") or {}).get("positions", [])]
+
+
+async def detail_eightfold(c, p: Posting):
+    host = p.board.split(":", 1)[1]
+    r = await c.get(f"https://{host}/api/pcsx/position_details",
+                    params={"position_id": p.job_id, "domain": _eightfold_domain(host), "hl": "en"})
+    if r.is_success:
+        p.description = _text((r.json().get("data") or {}).get("jobDescription"))
+
+
+GOOGLE_DATA = re.compile(r"AF_initDataCallback\(\{key: 'ds:1'.*?data:(\[.*?\]), sideChannel", re.S)
+
+
+async def fetch_google(c, name, etag):
+    """Google's results page carries its listings as one JSON array, fields by position:
+    0 id, 1 title, 3 responsibilities, 4 qualifications, 9 locations, 12 created, 13 updated."""
+    r = await c.get("https://www.google.com/about/careers/applications/jobs/results", headers={"Accept": "text/html"},
+                    params={"q": "intern", "sort_by": "date", "location": "United States", "employment_type": "INTERN"})
+    r.raise_for_status()
+    m = GOOGLE_DATA.search(r.text)
+    if not m:
+        raise ValueError("no job data on Google's results page")
+    out = []
+    for j in json.loads(m.group(1))[0]:
+        html_parts = [x[1] for x in (j[3], j[4]) if isinstance(x, list) and len(x) > 1 and x[1]]
+        out.append(Posting("google:careers", str(j[0]), "", j[1],
+                           f"https://www.google.com/about/careers/applications/jobs/results/{j[0]}",
+                           "; ".join(l[0] for l in j[9] or []), (j[13] or j[12] or [None])[0], _text("\n".join(html_parts))))
+    return None, out
+
+
+APPLE_DATA = re.compile(r"window\.__staticRouterHydrationData = JSON\.parse\((\".*?\")\);", re.S)
+
+
+def _find(o, key: str):
+    if isinstance(o, dict):
+        if key in o:
+            return o
+        o = list(o.values())
+    if isinstance(o, list):
+        return next((x for x in map(lambda v: _find(v, key), o) if x is not None), None)
+    return None
+
+
+async def fetch_apple(c, name, etag):
+    """Apple's US internships team, every page (it's small), from the data its search page embeds."""
+    out: dict[str, Posting] = {}
+    for page in range(1, 6):
+        r = await c.get("https://jobs.apple.com/en-us/search", headers={"Accept": "text/html"}, params={
+            "location": "united-states-USA", "team": "internships-STDNT-INTRN", "sort": "newest", "page": page})
+        r.raise_for_status()
+        m = APPLE_DATA.search(r.text)
+        if not m:
+            raise ValueError("no job data on Apple's search page")
+        found = _find(json.loads(json.loads(m.group(1))), "searchResults") or {}
+        for x in found.get("searchResults") or []:
+            pid = x["positionId"]  # one per location, so the same id can repeat
+            out.setdefault(pid, Posting(
+                "apple:jobs", pid, "", x["postingTitle"],
+                f"https://jobs.apple.com/en-us/details/{pid}/{x.get('transformedPostingTitle', '')}",
+                "; ".join(l.get("name", "") for l in x.get("locations") or []), _ts(x.get("postDateInGMT")),
+                x.get("jobSummary") or ""))
+        if page * 20 >= (found.get("totalRecords") or 0):
+            break
+    return None, list(out.values())
+
+
+async def fetch_tiktok(c, name, etag):
+    """Every TikTok internship worldwide (~1,300; the API has no newest-first sort), 200 a page.
+    Its ids carry the creation time in their top 32 bits."""
+    out = []
+    for offset in range(0, 4000, 200):
+        r = await c.post("https://api.lifeattiktok.com/api/v1/public/supplier/search/job/posts",
+                         headers={"website-path": "tiktok"},
+                         json={"keyword": "", "limit": 200, "offset": offset, "recruitment_id_list": ["202"],
+                               "job_category_id_list": [], "subject_id_list": [], "location_code_list": []})
+        r.raise_for_status()
+        data = r.json().get("data") or {}
+        for j in data.get("job_post_list") or []:
+            city = j.get("city_info") or {}
+            country = ((city.get("parent") or {}).get("parent") or {}).get("en_name")
+            out.append(Posting("tiktok:jobs", j["id"], "", j["title"], f"https://lifeattiktok.com/search/{j['id']}",
+                               ", ".join(x for x in (city.get("en_name"), country) if x), int(j["id"]) >> 32,
+                               _text((j.get("description") or "") + "\n" + (j.get("requirement") or ""))))
+        if offset + 200 >= (data.get("count") or 0):
+            break
+    return None, out
+
+
+async def fetch_workable(c, name, etag):
+    r = await c.post(f"https://apply.workable.com/api/v3/accounts/{name}/jobs",
+                     json={"query": "", "location": [], "department": [], "worktype": [], "remote": []})
+    r.raise_for_status()
+    return None, [
+        Posting(f"workable:{name}", x["shortcode"], "", x["title"], f"https://apply.workable.com/{name}/j/{x['shortcode']}/",
+                ", ".join(v for v in ((x.get("location") or {}).get(k) for k in ("city", "region", "country")) if v),
+                _day(_ts(x.get("published"))), extra={"remote": x.get("remote")})
+        for x in r.json().get("results", [])]
+
+
+async def detail_workable(c, p: Posting):
+    name = p.board.split(":", 1)[1]
+    r = await c.get(f"https://apply.workable.com/api/v2/accounts/{name}/jobs/{p.job_id}")
+    if r.is_success:
+        j = r.json()
+        p.description = _text("\n".join(j.get(k) or "" for k in ("description", "requirements")))
+
+
 # Career sites that refuse scripted requests (400/403), so fetching their pages is wasted.
 NO_PAGE_FETCH = ("metacareers.com", "tesla.com")
 LD_JSON = re.compile(r'(?is)<script[^>]+application/ld\+json[^>]*>(.*?)</script>')
@@ -297,16 +455,47 @@ ADAPTERS = {
     "ashby": (fetch_ashby, None),
     "smartrecruiters": (fetch_smartrecruiters, detail_smartrecruiters),
     "workday": (fetch_workday, detail_workday),
+    "amazon": (fetch_amazon, None),
+    "eightfold": (fetch_eightfold, detail_eightfold),
+    "google": (fetch_google, None),
+    "apple": (fetch_apple, None),
+    "tiktok": (fetch_tiktok, None),
+    "workable": (fetch_workable, detail_workable),
 }
 # Concurrent requests allowed per platform, so no single host gets hammered.
-CONCURRENCY = {"greenhouse": 3, "lever": 2, "ashby": 3, "smartrecruiters": 2, "workday": 3, "page": 4}
+CONCURRENCY = {"greenhouse": 3, "lever": 2, "ashby": 3, "smartrecruiters": 2, "workday": 3, "page": 4,
+               "amazon": 1, "eightfold": 2, "google": 1, "apple": 1, "tiktok": 1, "workable": 1}
+# Sources that show only a newest slice (or an unsorted list read in pages), so ids are remembered
+# as a rolling window rather than replaced by each poll.
+ROLLING = {"workday", "amazon", "eightfold", "google", "tiktok", "workable"}
+# Polled less often than their cycle: Google's results page is ~1.4 MB, and Workable rate-limits
+# hard (a day-long block after ~25 requests a minute).
+MIN_INTERVAL = {"google": 600, "workable": 1800}
+# Always in the 15-minute (cold) cycle: TikTok's whole list is ~7 requests, and Workable rate-limits.
+COLD_ONLY = {"tiktok", "workable"}
 
 
 # ---------------------------------------------------------------- board list
 
+# Company sites that embed a Greenhouse board (?gh_jid=, like careers.withwaymo.com) -> board name.
+GH_HOSTS: dict[str, str] = db.kv_get("gh_hosts", {})
+
+
 def board_key_from_url(url: str) -> str | None:
     u = urlsplit(url)
     host, parts = u.netloc.lower(), [p for p in u.path.split("/") if p]
+    if host in GH_HOSTS and "gh_jid=" in u.query:
+        return f"greenhouse:{GH_HOSTS[host]}"
+    if host in ("amazon.jobs", "www.amazon.jobs"):
+        return "amazon:jobs"
+    if host == "careers.google.com" or (host == "www.google.com" and u.path.startswith("/about/careers")):
+        return "google:careers"
+    if host == "jobs.apple.com":
+        return "apple:jobs"
+    if (host.endswith(".eightfold.ai") or host == "apply.careers.microsoft.com") and "/careers/job" in u.path:
+        return f"eightfold:{host}"
+    if host == "apply.workable.com" and parts:
+        return f"workable:{parts[0]}"
     if "greenhouse.io" in host and parts:
         if parts[0] == "embed":
             m = re.search(r"for=([^&]+)", u.query)
@@ -340,7 +529,28 @@ def refresh_boards(listings: list[dict]) -> int:
             "INSERT INTO job_boards (key, company, last_intern) VALUES (?, ?, ?) "
             "ON CONFLICT(key) DO UPDATE SET company = excluded.company, "
             "last_intern = MAX(COALESCE(last_intern, 0), excluded.last_intern)", (key, company, last))
-    return len(best)
+    # TikTok's links aren't mapped to a board (its board is polled in full), so it's added here.
+    db.conn.execute("INSERT OR IGNORE INTO job_boards (key, company, last_intern) VALUES ('tiktok:jobs', 'TikTok', 0)")
+    return len(best) + 1
+
+
+async def resolve_gh_hosts(listings: list[dict]) -> None:
+    """Find the Greenhouse board behind each company site that embeds one (?gh_jid=), once per site:
+    Greenhouse's embed link redirects to one naming the board. Then the board is polled directly."""
+    newest: dict[str, tuple[str, float]] = {}
+    for l in listings:
+        u = urlsplit(l.get("url", ""))
+        host, jid = u.netloc.lower(), parse_qs(u.query).get("gh_jid", [""])[0]
+        if jid and host not in GH_HOSTS and "greenhouse.io" not in host and l.get("date_posted", 0) > newest.get(host, ("", 0))[1]:
+            newest[host] = (jid, l["date_posted"])  # the newest posting is the likeliest still open
+    for host, (jid, _) in newest.items():
+        try:
+            r = await watch.client.get(f"https://boards.greenhouse.io/embed/job_app?token={jid}")
+        except httpx.HTTPError:
+            continue
+        if board := parse_qs(urlsplit(str(r.url)).query).get("for", [""])[0]:
+            GH_HOSTS[host] = board.lower()
+    db.kv_set("gh_hosts", GH_HOSTS)
 
 
 # ---------------------------------------------------------------- state
@@ -352,9 +562,11 @@ class Watch:
         self.client = httpx.AsyncClient(headers={"User-Agent": UA}, timeout=30, follow_redirects=True,
                                         cookies=CookieJar(policy=DefaultCookiePolicy(allowed_domains=[])))
         self.sems = {ats: asyncio.Semaphore(n) for ats, n in CONCURRENCY.items()}
-        self.simplify_etag: str | None = None
-        self.simplify_seen: set[str] = set(db.kv_get("simplify_seen", []))
-        self.simplify_seeded = bool(self.simplify_seen)
+        self.etag: dict[str, str | None] = {}
+        self.seen: dict[str, set[str]] = {src: set(db.kv_get(f"{src}_seen", [])) for src in LISTINGS}
+        self.open: dict[str, set[str]] = {}   # source -> active listing ids, once fetched
+        self.last_poll: dict[str, float] = {}  # board key -> when it was last polled
+        self.paused: dict[str, float] = db.kv_get("paused", {})  # platform -> until when (it sent a 429)
         self.last_sweep: dict[str, float] = {}   # tier -> time the last full sweep finished
         self.boards_total = 0
         self.polls = 0
@@ -363,25 +575,26 @@ class Watch:
 watch = Watch()
 
 
-def _seen_recently(company: str, title: str) -> bool:
-    """Same company + title already handled in the last 2 weeks (cross-source dedupe)."""
+def _seen_recently(company: str, title: str, url: str = "") -> bool:
+    """Same company + title, or the same link, already handled in the last 2 weeks (cross-source dedupe)."""
     row = db.conn.execute(
-        "SELECT 1 FROM items WHERE source='jobs' AND lower(origin)=lower(?) AND lower(title)=lower(?) AND ingested > ?",
-        (company, title, time.time() - ALERT_KEEP_DAYS * 86400)).fetchone()
+        "SELECT 1 FROM items WHERE source='jobs' AND ingested > ? AND "
+        "((lower(origin)=lower(?) AND lower(title)=lower(?)) OR url = ?)",
+        (time.time() - ALERT_KEEP_DAYS * 86400, company, title, url or None)).fetchone()
     return row is not None
 
 
 async def candidate(p: Posting, via: str) -> None:
     """A new, fresh, intern-titled posting: fetch its details if needed and hand it to Clef."""
     item_id = f"jobs:{p.board}:{p.job_id}"[:200]
-    if db.exists(item_id) or _seen_recently(p.company, p.title):
+    if db.exists(item_id) or _seen_recently(p.company, p.title, p.url):
         return
     ats = p.board.split(":", 1)[0]
-    # Simplify ids aren't the board's job ids, so its postings are read from their own page.
-    detail = detail_page if via == "simplify" else ADAPTERS.get(ats, (None, None))[1]
+    # Listing ids (Simplify's, vanshb03's) aren't the board's job ids, so those are read from their page.
+    detail = detail_page if via in LISTINGS else ADAPTERS.get(ats, (None, None))[1]
     if detail and not p.description:
         try:
-            async with self_sem("page" if via == "simplify" else ats):
+            async with self_sem("page" if via in LISTINGS else ats):
                 await detail(watch.client, p)
         except httpx.HTTPError:
             pass
@@ -398,6 +611,19 @@ async def candidate(p: Posting, via: str) -> None:
     print(f"[jobs] candidate: {p.company} | {p.title} | {via}", flush=True)
 
 
+def pause(ats: str, retry_after: str | None) -> None:
+    """A platform said 429: leave all of its boards alone for as long as it asks (kept across restarts)."""
+    try:
+        wait = float(retry_after or 3600)
+    except ValueError:
+        wait = 3600
+    until = time.time() + min(max(wait, 600), 2 * 86400)
+    if until > watch.paused.get(ats, 0) + 60:
+        watch.paused[ats] = until
+        db.kv_set("paused", watch.paused)
+        print(f"[jobs] {ats} is rate-limiting us: pausing it for {wait / 3600:.1f} h", flush=True)
+
+
 def self_sem(ats: str) -> asyncio.Semaphore:
     return watch.sems.get(ats, watch.sems["greenhouse"])
 
@@ -406,15 +632,26 @@ async def poll_board(row) -> None:
     key = row["key"]
     ats, name = key.split(":", 1)
     fetch = ADAPTERS[ats][0]
+    if watch.paused.get(ats, 0) > time.time():  # paused since this sweep began
+        return
+    watch.last_poll[key] = time.time()
     try:
         async with self_sem(ats):
             etag, postings = await fetch(watch.client, name, row["etag"])
     except NotModified:
+        if row["failures"]:  # answering again: clear old failures so a later hiccup starts from scratch
+            db.conn.execute("UPDATE job_boards SET failures=0, skip_until=0 WHERE key=?", (key,))
         return
-    except (httpx.HTTPError, ValueError, KeyError) as e:
+    except (httpx.HTTPError, ValueError, KeyError, IndexError, TypeError) as e:  # TypeError etc: a page changed shape
+        if isinstance(e, httpx.HTTPStatusError) and e.response.status_code == 429:
+            return pause(ats, e.response.headers.get("retry-after"))  # the platform's limit, not this board's fault
         failures = row["failures"] + 1
-        # Dead or moved boards back off: 1 h, 4 h, then a day.
-        skip = time.time() + (3600 if failures < 3 else 4 * 3600 if failures < 6 else 86400) if failures >= 2 else 0
+        # Dead or moved boards (404, unreadable data) back off: 1 h, 4 h, then a day. Server errors and
+        # timeouts are the platform having a bad hour, not the board: an evening of Workday 521s once put
+        # ~850 healthy boards on a day-long backoff. Those back off at most an hour.
+        transient = isinstance(e, httpx.TransportError) or (
+            isinstance(e, httpx.HTTPStatusError) and e.response.status_code >= 500)
+        skip = time.time() + (3600 if failures < 3 or transient else 4 * 3600 if failures < 6 else 86400) if failures >= 2 else 0
         db.conn.execute("UPDATE job_boards SET failures=?, skip_until=? WHERE key=?", (failures, skip, key))
         if failures == 3:
             print(f"[jobs] {key} failing ({e!r}); backing off", flush=True)
@@ -422,9 +659,9 @@ async def poll_board(row) -> None:
     watch.polls += 1
     now_ids = {p.job_id for p in postings}
     prev = set(json.loads(row["ids"]))
-    # Workday only shows the newest 20, so remember a rolling window instead of the full list.
-    keep = (now_ids | prev) if ats == "workday" else now_ids
-    if ats == "workday" and len(keep) > 500:
+    # Rolling sources show only a slice, so remember a rolling window instead of the full list.
+    keep = (now_ids | prev) if ats in ROLLING else now_ids
+    if ats in ROLLING and len(keep) > max(500, len(now_ids) + 100):
         keep = now_ids | set(list(prev)[:400])
     db.conn.execute("UPDATE job_boards SET ids=?, etag=?, seeded=1, failures=0, skip_until=0 WHERE key=?",
                     (json.dumps(sorted(keep)), etag, key))
@@ -447,9 +684,10 @@ async def sweep_loop(tier: str) -> None:
         cfg = config.jobs.get().get("polling", {})
         cycle = cfg.get("hot_cycle_seconds" if tier == "hot" else "cold_cycle_seconds", 180 if tier == "hot" else 900)
         cutoff = time.time() - HOT_DAYS * 86400
-        cond = "last_intern >= ?" if tier == "hot" else "COALESCE(last_intern, 0) < ?"
-        rows = db.conn.execute(f"SELECT * FROM job_boards WHERE {cond} AND skip_until < ?",
-                               (cutoff, time.time())).fetchall()
+        rows = [r for r in db.conn.execute("SELECT * FROM job_boards WHERE skip_until < ?", (time.time(),)).fetchall()
+                if ((r["last_intern"] or 0) >= cutoff and r["key"].split(":")[0] not in COLD_ONLY) == (tier == "hot")
+                and time.time() - watch.last_poll.get(r["key"], 0) >= MIN_INTERVAL.get(r["key"].split(":")[0], 0)
+                and watch.paused.get(r["key"].split(":")[0], 0) < time.time()]
         random.shuffle(rows)
         start = time.time()
         gap = cycle / max(len(rows), 1)
@@ -463,50 +701,58 @@ async def sweep_loop(tier: str) -> None:
         await asyncio.sleep(max(0.0, start + cycle - time.time()))
 
 
-async def simplify_loop() -> None:
-    """Catch-all: Simplify's listings (also the source of the board list, refreshed daily)."""
+async def listings_loop(src: str) -> None:
+    """Catch-all listings. Simplify's are also the source of the board list, refreshed daily."""
     last_board_refresh = db.kv_get("boards_refreshed", 0)
     while True:
         cfg = config.jobs.get()
         try:
-            headers = {"If-None-Match": watch.simplify_etag} if watch.simplify_etag else {}
-            r = await watch.client.get(SIMPLIFY_URL, headers=headers)
+            headers = {"If-None-Match": watch.etag[src]} if watch.etag.get(src) else {}
+            r = await watch.client.get(LISTINGS[src], headers=headers)
             if r.status_code != 304:
                 r.raise_for_status()
-                watch.simplify_etag = r.headers.get("etag")
+                watch.etag[src] = r.headers.get("etag")
                 listings = r.json()
-                if time.time() - last_board_refresh > 86400 or not watch.boards_total:
+                if src == "simplify" and (time.time() - last_board_refresh > 86400 or not watch.boards_total):
+                    await resolve_gh_hosts(listings)
                     watch.boards_total = refresh_boards(listings)
                     last_board_refresh = time.time()
                     db.kv_set("boards_refreshed", last_board_refresh)
                     print(f"[jobs] watching {watch.boards_total} boards", flush=True)
-                await _simplify_new(listings, cfg)
+                await _listings_new(src, listings, cfg)
         except (httpx.HTTPError, ValueError) as e:
-            print(f"[jobs] simplify: {e!r}", flush=True)
+            print(f"[jobs] {src}: {e!r}", flush=True)
         await asyncio.sleep(cfg.get("polling", {}).get("simplify_poll_seconds", 300))
 
 
-async def _simplify_new(listings: list[dict], cfg: dict) -> None:
-    max_age = cfg.get("freshness", {}).get("simplify_max_age_hours", 6) * 3600
+async def _listings_new(src: str, listings: list[dict], cfg: dict) -> None:
+    watch.open[src] = {l["id"] for l in listings if l.get("active")}
+    max_age = cfg.get("freshness", {}).get(f"{src}_max_age_hours", 6 if src == "simplify" else 12) * 3600
     ids = {l["id"] for l in listings}
-    if not watch.simplify_seeded:
-        watch.simplify_seen, watch.simplify_seeded = ids, True
-        db.kv_set("simplify_seen", sorted(ids))
+    seen = watch.seen[src]
+    if not seen:  # first look: record what's there, alert on nothing
+        watch.seen[src] = ids
+        db.kv_set(f"{src}_seen", sorted(ids))
         return
     for l in listings:
-        if l["id"] in watch.simplify_seen:
+        if l["id"] in seen:
             continue
-        watch.simplify_seen.add(l["id"])
+        seen.add(l["id"])
         if not l.get("active") or not l.get("is_visible", True) or time.time() - l.get("date_posted", 0) > max_age:
             continue
-        key = board_key_from_url(l["url"]) or "simplify"
-        p = Posting(key if key != "simplify" else "simplify:all", l["id"], l["company_name"], l["title"], l["url"],
-                    "; ".join(l.get("locations") or []), l.get("date_posted"),
-                    extra={"terms": l.get("terms"), "category": l.get("category"), "degrees": l.get("degrees"),
-                           "sponsorship": l.get("sponsorship")})
-        await candidate(p, "simplify")
-    watch.simplify_seen &= ids  # forget listings Simplify dropped; the freshness check covers re-adds
-    db.kv_set("simplify_seen", sorted(watch.simplify_seen))
+        url = l["url"]
+        if urlsplit(url).netloc == "go.vansh.nyc":  # vanshb03's short links redirect to the real posting
+            try:
+                url = (await watch.client.head(url, follow_redirects=False)).headers.get("location") or url
+            except httpx.HTTPError:
+                continue
+        key = board_key_from_url(url) or "simplify:all"
+        p = Posting(key, l["id"], l["company_name"], l["title"], url, "; ".join(l.get("locations") or []),
+                    l.get("date_posted"), extra={"terms": l.get("terms"), "category": l.get("category"),
+                                                 "degrees": l.get("degrees"), "sponsorship": l.get("sponsorship")})
+        await candidate(p, src)
+    seen &= ids  # forget listings that were dropped; the freshness check covers re-adds
+    db.kv_set(f"{src}_seen", sorted(seen))
 
 
 # ---------------------------------------------------------------- Clef
@@ -622,14 +868,20 @@ async def notify_match(item: dict, term: str, tag: str, emoji: str = "briefcase"
 
 
 def lists(tier: str, fit: float | None, odds: float | None) -> tuple[bool, bool]:
-    """(top, best odds): the lists a match is on besides Latest. Making either one pushes it to the phone."""
+    """(top, best odds): the lists a match is on besides Latest. Top always pushes to the phone; best
+    odds only if [odds] push is on."""
     cfg = config.jobs.get()
     rank, oc = cfg.get("ranking", {}), cfg.get("odds", {})
     if fit is None:
         return False, False
     top = tier == "top" and fit >= rank.get("push_min_fit", 2.5)
-    best = odds is not None and fit >= oc.get("push_min_fit", 2.5) and odds >= oc.get("push_min_odds", 3.1)
+    best = odds is not None and fit >= oc.get("min_fit", 2.5) and odds >= oc.get("min_odds", 3.1)
     return top, best
+
+
+def pushes_odds() -> bool:
+    """Whether Best odds matches buzz the phone too (off: only Top does)."""
+    return bool(config.jobs.get().get("odds", {}).get("push", False))
 
 
 # ---------------------------------------------------------------- best odds
@@ -725,11 +977,121 @@ async def assess_odds(item_id: str, push: bool) -> None:
         print(f"[jobs] odds {odds:.2f} (q {o['qualified']:.1f} c {o['competition']:.1f}): {item['origin']} | {item['title']}",
               flush=True)
         top, best = lists(tier, fit, odds)
-        if push and best and not top and time.time() - item["ingested"] < PUSH_WINDOW:  # top already pushed
+        if push and pushes_odds() and best and not top and time.time() - item["ingested"] < PUSH_WINDOW:
             await notify_match(item, ans.get("term", {}).get("choice", ""), " · ".join(["best odds", *why]), "dart")
         bus.publish({"t": "jobs_changed"})
     finally:
         _assessing.discard(item_id)
+
+
+# ---------------------------------------------------------------- taken down
+
+# Board APIs that list every open posting, so a match missing from its board was taken down.
+# SmartRecruiters lists the first 100 (complete when fewer come back); Apple's internships team is read
+# in full. Workday shows only the newest 20, so each Workday match is looked up on its own.
+FULL_LIST = {"greenhouse", "lever", "ashby", "smartrecruiters", "apple"}
+
+
+def taken_down(rows) -> tuple[set[str], set[str], dict[str, str]]:
+    """(closed, checked, suspects) among these match rows. Unchecked ones (Workday, a board with no
+    list yet) are left as they are. Suspects (id -> url to check) are Workday matches and ones Simplify
+    marked inactive (it's sometimes wrong): their own page or API decides."""
+    closed, checked, boards, suspects = set(), set(), {}, {}
+    for r in rows:
+        meta = json.loads(r["meta"])
+        board = meta.get("board", "")
+        prefix = f"jobs:{board}:"
+        if not r["id"].startswith(prefix):
+            continue
+        job_id = r["id"][len(prefix):]
+        if meta.get("via") in LISTINGS:  # its id is the listing's, so ask that listing
+            if meta["via"] not in watch.open:
+                continue
+            if job_id not in watch.open[meta["via"]]:
+                suspects[r["id"]] = r["url"]
+                continue
+            open_now = True
+        elif board.startswith("workday:"):
+            host, site = board.split(":", 1)[1].split("|", 1)
+            suspects[r["id"]] = f"https://{host}/wday/cxs/{host.split('.')[0]}/{site}{job_id}"
+            continue
+        else:
+            ats = board.split(":", 1)[0]
+            if board not in boards:
+                row = db.conn.execute("SELECT ids, seeded FROM job_boards WHERE key=?", (board,)).fetchone()
+                ids = set(json.loads(row["ids"])) if row and row["seeded"] else set()
+                # An empty list is more likely a glitch than every posting closing at once.
+                usable = ats in FULL_LIST and ids and (ats != "smartrecruiters" or len(ids) < 100)
+                boards[board] = ids if usable else None
+            if boards[board] is None:
+                continue
+            open_now = job_id in boards[board]
+        checked.add(r["id"])
+        if not open_now:
+            closed.add(r["id"])
+    return closed, checked, suspects
+
+
+GONE_TEXT = re.compile(r"(?i)no longer (accepting|available|open)|position (has been )?(filled|closed)|"
+                       r"job (is )?(not found|closed|no longer)|posting (has )?(expired|closed)|has expired|been removed")
+_gone: dict[str, tuple[float, bool | None]] = {}   # item id -> (checked at, verdict)
+
+
+async def page_gone(item_id: str, url: str) -> bool | None:
+    """True if the posting's page says it's gone, False if it's clearly still up, None if unsure.
+    A gone verdict is kept; the others are rechecked every few hours."""
+    if item_id in _gone and (_gone[item_id][1] or time.time() - _gone[item_id][0] < 6 * 3600):
+        return _gone[item_id][1]
+    verdict = None
+    try:
+        async with self_sem("page"):
+            if "/wday/cxs/" in url:  # Workday's posting API (some tenants refuse it: 403, unsure)
+                r = await watch.client.get(url, headers={"Accept": "application/json"})
+                if r.status_code in (404, 410):
+                    verdict = True
+                elif r.is_success:
+                    verdict = (r.json().get("jobPostingInfo") or {}).get("canApply") is False
+            elif jid := parse_qs(urlsplit(url).query).get("gh_jid", [""])[0]:
+                r = await watch.client.get(f"https://boards.greenhouse.io/embed/job_app?token={jid}")
+                board = parse_qs(urlsplit(str(r.url)).query).get("for", [""])[0]
+                if not board:
+                    verdict = True  # Greenhouse no longer knows the job
+                else:
+                    r = await watch.client.get(f"https://boards-api.greenhouse.io/v1/boards/{board}/jobs/{jid}")
+                    verdict = r.status_code == 404 or (False if r.is_success else None)
+            elif not urlsplit(url).netloc.lower().endswith(NO_PAGE_FETCH):
+                r = await watch.client.get(url)
+                if r.status_code in (404, 410):
+                    verdict = True
+                elif r.is_success and GONE_TEXT.search(_text(r.text)):
+                    verdict = True
+    except (httpx.HTTPError, ValueError):
+        pass
+    _gone[item_id] = (time.time(), verdict)
+    return verdict
+
+
+async def closed_loop() -> None:
+    """Every few minutes, hide matches whose posting was taken down (and bring back any that return)."""
+    while "simplify" not in watch.open:
+        await asyncio.sleep(10)
+    while True:
+        rows = db.conn.execute("SELECT id, meta, url FROM items WHERE source='jobs' AND label='match' AND ingested > ?",
+                               (time.time() - ODDS_WINDOW,)).fetchall()
+        closed, checked, suspects = taken_down(rows)
+        for item_id, url in suspects.items():
+            if (gone := await page_gone(item_id, url)) is not None:
+                checked.add(item_id)
+                if gone:
+                    closed.add(item_id)
+        known = {r[0] for r in db.conn.execute("SELECT id FROM job_closed")}
+        new, back = closed - known, (known & checked) - closed
+        db.conn.executemany("INSERT OR IGNORE INTO job_closed (id, at) VALUES (?, ?)", [(i, time.time()) for i in new])
+        db.conn.executemany("DELETE FROM job_closed WHERE id=?", [(i,) for i in back])
+        if new or back:
+            print(f"[jobs] taken down: {len(new)} new, {len(back)} back up", flush=True)
+            bus.publish({"t": "jobs_changed"})
+        await asyncio.sleep(300)
 
 
 async def odds_loop() -> None:
@@ -752,10 +1114,11 @@ def matches(hours: float = 168) -> list[dict]:
     """Newest first, with the company tier and which lists (top, best odds) each match is on."""
     rows = db.conn.execute(
         "SELECT i.id, title, origin, url, published, ingested, meta, answers, a.at AS applied FROM items i "
-        "LEFT JOIN job_applied a ON a.id = i.id "
-        "WHERE source='jobs' AND label='match' AND ingested > ? ORDER BY ingested DESC",
+        "LEFT JOIN job_applied a ON a.id = i.id LEFT JOIN job_closed c ON c.id = i.id "
+        "WHERE source='jobs' AND label='match' AND ingested > ? AND (c.id IS NULL OR a.id IS NOT NULL) "
+        "ORDER BY ingested DESC",  # taken-down postings drop off, except from the applied history
         (time.time() - hours * 3600,)).fetchall()
-    out = []
+    out, push_odds = [], pushes_odds()
     for r in rows:
         meta, ans = json.loads(r["meta"]), json.loads(r["answers"] or "{}")
         tier, tag = directory.classify(r["origin"], meta.get("board", ""))
@@ -767,7 +1130,7 @@ def matches(hours: float = 168) -> list[dict]:
                     "posted": r["published"], "found": r["ingested"],
                     "role": ans.get("role", {}).get("choice"), "term": TERM_LABEL.get(ans.get("term", {}).get("choice"), ""),
                     "tier": tier, "tag": tag, "fit": fit, "applied": r["applied"],
-                    "odds": odds, "why": why, "top": top, "best": best, "pushed": top or best})
+                    "odds": odds, "why": why, "top": top, "best": best, "pushed": top or (best and push_odds)})
     return out
 
 
@@ -801,4 +1164,5 @@ def status() -> dict:
 
 
 def run_tasks() -> list:
-    return [simplify_loop(), sweep_loop("hot"), sweep_loop("cold"), companies_loop(), odds_loop()]
+    return [*(listings_loop(src) for src in LISTINGS), sweep_loop("hot"), sweep_loop("cold"), companies_loop(),
+            odds_loop(), closed_loop()]

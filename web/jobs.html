@@ -62,7 +62,7 @@
     <div class="cols">
       <section id="latest-col"><h2 class="col">Latest <span>every match</span></h2><div id="latest"></div></section>
       <section id="top-col"><h2 class="col">Top <span>top companies, good fit · pushed to phone</span></h2><div id="top"></div></section>
-      <section id="odds-col"><h2 class="col">Best odds <span>most likely to hear back · pushed to phone</span></h2><div id="odds"></div></section>
+      <section id="odds-col"><h2 class="col">Best odds <span>most likely to hear back</span></h2><div id="odds"></div></section>
     </div>
     <details id="applied-box"><summary>APPLIED <span id="applied-n"></span></summary><div id="applied"></div></details>
     <div id="toast"></div>
@@ -72,7 +72,7 @@
     const day = (ts) => new Date(ts * 1000).toLocaleDateString("en-US", { timeZone: "America/New_York", weekday: "long", month: "short", day: "numeric" });
 
     function chip(j) {
-      const odds = j.best ? `<span class="tier odds">★ best odds</span>` : "";
+      const odds = j.best ? `<span class="tier odds">${j.pushed && !j.top ? "★ " : ""}best odds</span>` : "";
       if (j.tier === "top") return `<span class="tier top">${j.top ? "★ " : ""}${esc(j.tag || "top")}</span>${odds}`;
       if (j.tier === "startup") return `<span class="tier">${esc(j.tag)}</span>${odds}`;
       return odds;

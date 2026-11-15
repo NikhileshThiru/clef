@@ -1,7 +1,7 @@
 // Top right: internship matches from the past week, newest first, split by day (anything found in
 // the last 30 min is highlighted). "latest" is every match; "top" is top-company matches with a good
 // fit; "best odds" is matches most likely to hear back (resume vs requirements, how many apply).
-// Top and best odds are what pushed to the phone. Nothing resets at midnight: a match stays until
+// Top matches are what push to the phone. Nothing resets at midnight: a match stays until
 // its box is ticked, which marks it applied and removes it here and on /jobs.
 import { ago, debounce, esc, etDateTime, meter, setApplied } from "../util.js";
 
@@ -20,7 +20,7 @@ try { view = localStorage.getItem("clef.jobs.view") || "latest"; } catch {}
 if (!VIEWS[view]) view = view === "best" ? "top" : "latest";  // "best" was the old daily ranking
 
 function chip(j) {
-  const odds = j.best ? `<span class="tier odds">★ best odds</span>` : "";
+  const odds = j.best ? `<span class="tier odds">${j.pushed && !j.top ? "★ " : ""}best odds</span>` : "";
   if (j.tier === "top") return `<span class="tier top">${j.top ? "★ " : ""}${esc(j.tag || "top")}</span>${odds}`;
   if (j.tier === "startup") return `<span class="tier">${esc(j.tag)}</span>${odds}`;
   return odds;
@@ -88,7 +88,7 @@ function render() {
   const list = matches.filter((m) => !m.applied && VIEWS[view].keep(m));
   meta.textContent = `${list.length} to apply${applied ? ` · ${applied} applied today` : ""} ·`;
   tabs.querySelectorAll("button").forEach((b) => b.classList.toggle("on", b.dataset.view === view));
-  const empty = `<div class="empty">${VIEWS[view].empty}<br><span class="dim">top and best-odds matches push to your phone the moment clef approves them</span></div>`;
+  const empty = `<div class="empty">${VIEWS[view].empty}<br><span class="dim">top matches push to your phone the moment clef approves them</span></div>`;
   body.innerHTML = `<div class="jobs-wrap">${list.length ? `<ul class="list">${withDays(list)}</ul>` : empty}` +
     `<div class="jobs-foot">${undo
       ? `<span class="undo-msg">✓ applied: ${esc(undo.job.company)}</span> · <button class="undo">undo</button>`
