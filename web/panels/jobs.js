@@ -1,8 +1,8 @@
 // Top right: internship matches from the past week, newest first, split by day (anything found in
-// the last 30 min is highlighted). "latest" is every match; "top" is top-company matches with a good
-// fit; "best odds" is matches most likely to hear back (resume vs requirements, how many apply).
-// Top matches are what push to the phone. Nothing resets at midnight: a match stays until
-// its box is ticked, which marks it applied and removes it here and on /jobs.
+// the last 30 min is highlighted). "latest" is every match; "top" is every top-company match (★ = the
+// good fits, which pushed to the phone); "best odds" is matches most likely to hear back (resume vs
+// requirements, how many apply). Nothing resets at midnight: a match stays until its box is ticked,
+// which marks it applied and removes it here and on /jobs.
 import { ago, debounce, esc, etDateTime, meter, setApplied } from "../util.js";
 
 const body = document.getElementById("jobs-body");
@@ -21,7 +21,7 @@ if (!VIEWS[view]) view = view === "best" ? "top" : "latest";  // "best" was the 
 
 function chip(j) {
   const odds = j.best ? `<span class="tier odds">${j.pushed && !j.top ? "★ " : ""}best odds</span>` : "";
-  if (j.tier === "top") return `<span class="tier top">${j.top ? "★ " : ""}${esc(j.tag || "top")}</span>${odds}`;
+  if (j.tier === "top") return `<span class="tier top">${j.pushed ? "★ " : ""}${esc(j.tag || "top")}</span>${odds}`;
   if (j.tier === "startup") return `<span class="tier">${esc(j.tag)}</span>${odds}`;
   return odds;
 }

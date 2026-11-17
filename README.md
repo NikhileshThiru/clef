@@ -66,7 +66,7 @@ The point is to apply in the first few minutes, so only sources that show new po
   posting Master's/PhD-only (unless the posting itself mentions undergrads), skips it up front.
 - **Only new postings alert.** The first look at a board records what's there silently; after that a posting alerts
   only if it's new since the last check *and* fresh by its own timestamp.
-- **Three lists.** *Latest* is every match. *Top* is top-company matches with a good fit: a hand-kept list (big
+- **Three lists.** *Latest* is every match. *Top* is every top-company match: a hand-kept list (big
   tech, quant, AI labs, strong startups) plus YC's public directory, where established Bay Area YC startups count
   alongside big tech. *Best odds* is matches I'm most likely to hear back from. The most competitive postings are
   the least likely to reply, so each match gets a second, smaller Clef request: the posting's requirements against

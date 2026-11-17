@@ -836,7 +836,7 @@ def interpret(item: dict, a: dict) -> dict:
     if match:
         tier, tag = directory.classify(item["origin"], item["meta"].get("board", ""))
         loop = asyncio.get_running_loop()
-        if lists(tier, fit, None)[0]:
+        if pushes(tier, fit, None):  # odds aren't known yet, so this is the top-company push
             loop.create_task(notify_match(item, term, tag))
         loop.create_task(assess_odds(item["id"], push=True))  # may push as "best odds" instead
         bus.publish({"t": "jobs_changed"})
@@ -868,15 +868,19 @@ async def notify_match(item: dict, term: str, tag: str, emoji: str = "briefcase"
 
 
 def lists(tier: str, fit: float | None, odds: float | None) -> tuple[bool, bool]:
-    """(top, best odds): the lists a match is on besides Latest. Top always pushes to the phone; best
-    odds only if [odds] push is on."""
-    cfg = config.jobs.get()
-    rank, oc = cfg.get("ranking", {}), cfg.get("odds", {})
-    if fit is None:
-        return False, False
-    top = tier == "top" and fit >= rank.get("push_min_fit", 2.5)
-    best = odds is not None and fit >= oc.get("min_fit", 2.5) and odds >= oc.get("min_odds", 3.1)
+    """(top, best odds): the lists a match is on besides Latest. Top is every top-company match, so
+    the list agrees with the "top" chip; the fit cutoff only decides which of them push."""
+    oc = config.jobs.get().get("odds", {})
+    top = tier == "top"
+    best = fit is not None and odds is not None and fit >= oc.get("min_fit", 2.5) and odds >= oc.get("min_odds", 3.1)
     return top, best
+
+
+def pushes(tier: str, fit: float | None, odds: float | None) -> bool:
+    """Whether a match buzzes the phone: a top company with a good fit; best odds too if [odds] push is on."""
+    top, best = lists(tier, fit, odds)
+    good_fit = fit is not None and fit >= config.jobs.get().get("ranking", {}).get("push_min_fit", 2.5)
+    return (top and good_fit) or (best and pushes_odds())
 
 
 def pushes_odds() -> bool:
@@ -976,8 +980,8 @@ async def assess_odds(item_id: str, push: bool) -> None:
         fit = ans.get("fit", {}).get("score")
         print(f"[jobs] odds {odds:.2f} (q {o['qualified']:.1f} c {o['competition']:.1f}): {item['origin']} | {item['title']}",
               flush=True)
-        top, best = lists(tier, fit, odds)
-        if push and pushes_odds() and best and not top and time.time() - item["ingested"] < PUSH_WINDOW:
+        already = pushes(tier, fit, None)  # pushed as a top company when Clef matched it
+        if push and not already and pushes(tier, fit, odds) and time.time() - item["ingested"] < PUSH_WINDOW:
             await notify_match(item, ans.get("term", {}).get("choice", ""), " · ".join(["best odds", *why]), "dart")
         bus.publish({"t": "jobs_changed"})
     finally:
@@ -1118,7 +1122,7 @@ def matches(hours: float = 168) -> list[dict]:
         "WHERE source='jobs' AND label='match' AND ingested > ? AND (c.id IS NULL OR a.id IS NOT NULL) "
         "ORDER BY ingested DESC",  # taken-down postings drop off, except from the applied history
         (time.time() - hours * 3600,)).fetchall()
-    out, push_odds = [], pushes_odds()
+    out = []
     for r in rows:
         meta, ans = json.loads(r["meta"]), json.loads(r["answers"] or "{}")
         tier, tag = directory.classify(r["origin"], meta.get("board", ""))
@@ -1130,7 +1134,7 @@ def matches(hours: float = 168) -> list[dict]:
                     "posted": r["published"], "found": r["ingested"],
                     "role": ans.get("role", {}).get("choice"), "term": TERM_LABEL.get(ans.get("term", {}).get("choice"), ""),
                     "tier": tier, "tag": tag, "fit": fit, "applied": r["applied"],
-                    "odds": odds, "why": why, "top": top, "best": best, "pushed": top or (best and push_odds)})
+                    "odds": odds, "why": why, "top": top, "best": best, "pushed": pushes(tier, fit, odds)})
     return out
 
 

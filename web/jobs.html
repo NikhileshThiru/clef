@@ -61,7 +61,7 @@
     <div class="sub" id="sub">loading…</div>
     <div class="cols">
       <section id="latest-col"><h2 class="col">Latest <span>every match</span></h2><div id="latest"></div></section>
-      <section id="top-col"><h2 class="col">Top <span>top companies, good fit · pushed to phone</span></h2><div id="top"></div></section>
+      <section id="top-col"><h2 class="col">Top <span>every top-company match · ★ pushed to phone</span></h2><div id="top"></div></section>
       <section id="odds-col"><h2 class="col">Best odds <span>most likely to hear back</span></h2><div id="odds"></div></section>
     </div>
     <details id="applied-box"><summary>APPLIED <span id="applied-n"></span></summary><div id="applied"></div></details>
@@ -73,7 +73,7 @@
 
     function chip(j) {
       const odds = j.best ? `<span class="tier odds">${j.pushed && !j.top ? "★ " : ""}best odds</span>` : "";
-      if (j.tier === "top") return `<span class="tier top">${j.top ? "★ " : ""}${esc(j.tag || "top")}</span>${odds}`;
+      if (j.tier === "top") return `<span class="tier top">${j.pushed ? "★ " : ""}${esc(j.tag || "top")}</span>${odds}`;
       if (j.tier === "startup") return `<span class="tier">${esc(j.tag)}</span>${odds}`;
       return odds;
     }

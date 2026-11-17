@@ -24,8 +24,8 @@ min_internship = 0.75   # P(a real internship/co-op: not full-time, new grad, or
 min_bachelors = 0.4     # P(open to students pursuing a bachelor's; rejects PhD/master's-only and new grad)
 
 [ranking]
-# Every match is in Latest. Top-company matches with a good fit are also in Top and push to the
-# phone. Each list is newest first over the past week, until marked applied.
+# Every match is in Latest. Top-company matches are also in Top, and the ones with a good fit push
+# to the phone. Each list is newest first over the past week, until marked applied.
 push_min_fit = 2.5      # 0 poor, 1 weak, 2 okay, 3 good, 4 great
 startup_min_team = 20   # Bay Area YC startups this big count as top
 
