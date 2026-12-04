@@ -120,7 +120,7 @@
         `<div class="empty">No fresh matches yet. They appear here within minutes of posting.</div>`;
       document.getElementById("top").innerHTML = byDay(top) || `<div class="empty">No top-company matches left to apply to.</div>`;
       document.getElementById("odds").innerHTML = byDay(odds, true) || `<div class="empty">No best-odds matches left to apply to.</div>`;
-      document.getElementById("applied-n").textContent = `(${applied.length} in the last 7 days)`;
+      document.getElementById("applied-n").textContent = `(${applied.length} in all)`;
       document.getElementById("applied").innerHTML = applied.map((j) => job(j, false)).join("");
     }
 

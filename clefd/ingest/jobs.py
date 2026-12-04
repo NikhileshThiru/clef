@@ -1115,11 +1115,12 @@ async def odds_loop() -> None:
 # ---------------------------------------------------------------- panel
 
 def matches(hours: float = 168) -> list[dict]:
-    """Newest first, with the company tier and which lists (top, best odds) each match is on."""
+    """Newest first, with the company tier and which lists (top, best odds) each match is on.
+    Matches found in the last `hours`, plus every applied match ever (the full applied history)."""
     rows = db.conn.execute(
         "SELECT i.id, title, origin, url, published, ingested, meta, answers, a.at AS applied FROM items i "
         "LEFT JOIN job_applied a ON a.id = i.id LEFT JOIN job_closed c ON c.id = i.id "
-        "WHERE source='jobs' AND label='match' AND ingested > ? AND (c.id IS NULL OR a.id IS NOT NULL) "
+        "WHERE source='jobs' AND label='match' AND (a.id IS NOT NULL OR (ingested > ? AND c.id IS NULL)) "
         "ORDER BY ingested DESC",  # taken-down postings drop off, except from the applied history
         (time.time() - hours * 3600,)).fetchall()
     out = []
